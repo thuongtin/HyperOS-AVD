@@ -171,14 +171,46 @@ def job_directory():
     import host_platform
     if host_platform.current() == host_platform.LINUX:
         # XDG state directory; the 'launchd' leaf keeps sibling caches identical.
-        components = ('.local', 'state', 'HyperOS-AVD', 'launchd')
-    else:
-        components = ('Library', 'Application Support', 'HyperOS-AVD', 'launchd')
+        directory = home
+        for component in ('.local', 'state'):
+            directory = directory / component
+            shared_ancestor(directory)
+        for component in ('HyperOS-AVD', 'launchd'):
+            directory = directory / component
+            owned_directory(directory, private=True)
+        return directory
     directory = home
-    for component in components:
+    for component in ('Library', 'Application Support', 'HyperOS-AVD', 'launchd'):
         directory = directory / component
         owned_directory(directory, private=component in ('HyperOS-AVD', 'launchd'))
     return directory
+
+
+def user_private_group(gid):
+    """True for the user's own primary group when nobody else belongs to it."""
+    import grp
+    account = pwd.getpwuid(os.getuid())
+    try:
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return gid == account.pw_gid and group.gr_name == account.pw_name and not group.gr_mem
+
+
+def shared_ancestor(path):
+    """Accept a Linux XDG parent created under umask 002 by other user programs.
+
+    Such directories are group-writable only for the user-private group; any
+    other group or world write access is still refused. The HyperOS-AVD leaves
+    below remain private 0700 directories.
+    """
+    if path.is_symlink():
+        raise RuntimeError('Refused an aliased host launch directory: ' + str(path))
+    path.mkdir(mode=0o755, exist_ok=True)
+    info = path.stat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o002
+            or (info.st_mode & 0o020 and not user_private_group(info.st_gid))):
+        raise RuntimeError('Refused an unowned or writable host launch directory: ' + str(path))
 
 
 def owned_file(path):

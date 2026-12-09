@@ -569,8 +569,8 @@ def prepare_storage(root, name, port, sdk, gib, folder):
     config = {**saved, 'sdk': str(sdk), 'userdata_capacity_token': result['userdata_capacity_token']}
     command = [str(sdk / 'emulator/emulator'), '-avd', name, '-sysdir', str(root / 'images'),
                '-port', str(port), '-no-window', '-no-snapshot-load', '-no-snapshot-save',
-               '-accel', 'on', '-gpu', 'host', '-memory', current.get('hw.ramSize', '4096'),
-               '-cores', current.get('hw.cpu.ncore', '2'), '-crash-report-mode', 'never']
+               '-memory', current.get('hw.ramSize', '4096'), '-cores', current.get('hw.cpu.ncore', '2'),
+               *host_platform.headless_options(host_check(), sdk)]
     from launch import vulkan_features
     from rear_display_config import runtime_options
     command += vulkan_features(manifest.get('build', {}))
@@ -1036,8 +1036,8 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
     current = properties(root / 'avd' / (name + '.avd') / 'config.ini')
     command = [str(sdk / 'emulator/emulator'), '-avd', name, '-sysdir', str(root / 'images'),
                '-port', str(port), '-no-window', '-no-snapshot-load', '-no-snapshot-save',
-               '-accel', 'on', '-gpu', 'host', '-memory', current.get('hw.ramSize', '6144'),
-               '-cores', current.get('hw.cpu.ncore', '4'), '-crash-report-mode', 'never']
+               '-memory', current.get('hw.ramSize', '6144'), '-cores', current.get('hw.cpu.ncore', '4'),
+               *host_platform.headless_options(host_check(), sdk)]
     if not legacy:
         from launch import vulkan_features
         from rear_display_config import runtime_options

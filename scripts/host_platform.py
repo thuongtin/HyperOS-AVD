@@ -9,6 +9,7 @@ import filecmp
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 
 MACOS = 'macos-arm64'
@@ -129,6 +130,32 @@ def gpu_mode(host, requested=None):
         raise RuntimeError('Unsupported Emulator GPU mode: ' + value + '. Use one of: '
                            + ', '.join(sorted(GPU_MODES)) + '.')
     return value
+
+
+def emulator_supports(sdk, option, runner=None):
+    """Probe the installed Emulator's -help; user-provided Linux builds vary in version."""
+    import subprocess
+    runner = subprocess.run if runner is None else runner
+    executable = Path(sdk) / 'emulator/emulator'
+    try:
+        result = runner([str(executable), '-help'], stdin=subprocess.DEVNULL, capture_output=True,
+                        text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    pattern = re.compile(r'^\s+' + re.escape(option) + r'(?:\s|$)', re.MULTILINE)
+    return bool(pattern.search(result.stdout + result.stderr))
+
+
+def crash_report_options(sdk, host, probe=None):
+    """Disable crash uploads; older Linux builds lack -crash-report-mode."""
+    if host == MACOS or (probe or emulator_supports)(sdk, '-crash-report-mode'):
+        return ['-crash-report-mode', 'never']
+    return []
+
+
+def headless_options(host, sdk):
+    """Acceleration, GPU and crash options for installer-owned helper boots."""
+    return [*acceleration(host)[0], '-gpu', gpu_mode(host), *crash_report_options(sdk, host)]
 
 
 def host_hooks_supported(host):

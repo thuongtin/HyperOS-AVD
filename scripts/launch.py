@@ -278,7 +278,7 @@ def main():
     if args.diagnostic:
         command += ['-show-kernel', '-verbose']
     if is_os4():
-        command += ['-crash-report-mode', 'never']
+        command += host_platform.crash_report_options(Path(config['sdk']).resolve(), host)
         from host_adb import adapter
         command += ['-adb-path', str(adapter(Path(config['sdk']), f"emulator-{config['port']}"))]
     if build.is_file():

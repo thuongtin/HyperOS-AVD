@@ -1127,6 +1127,33 @@ class OwnedUserLaunchDirectoryTests(unittest.TestCase):
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
             self.assertFalse((home / 'Library').exists())
 
+    def test_linux_accepts_user_private_group_xdg_parents_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            (home / '.local/state').mkdir(parents=True)
+            for path in (home / '.local', home / '.local/state'):
+                path.chmod(0o775)
+            account = type('Account', (), {'pw_dir': str(home), 'pw_gid': os.getgid(), 'pw_name': 'owner'})()
+            for name, members, accepted in (('owner', [], True), ('owner', ['other'], False),
+                                            ('staff', [], False)):
+                group = type('Group', (), {'gr_name': name, 'gr_mem': members})()
+                with self.subTest(group=name, members=members), \
+                        patch.object(host_launch.pwd, 'getpwuid', return_value=account), \
+                        patch('grp.getgrgid', return_value=group), \
+                        patch.object(host_platform, 'current', return_value=host_platform.LINUX):
+                    if accepted:
+                        self.assertEqual(host_launch.job_directory(), home / '.local/state/HyperOS-AVD/launchd')
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'writable'):
+                            host_launch.job_directory()
+            (home / '.local').chmod(0o777)
+            group = type('Group', (), {'gr_name': 'owner', 'gr_mem': []})()
+            with patch.object(host_launch.pwd, 'getpwuid', return_value=account), \
+                    patch('grp.getgrgid', return_value=group), \
+                    patch.object(host_platform, 'current', return_value=host_platform.LINUX), \
+                    self.assertRaisesRegex(RuntimeError, 'writable'):
+                host_launch.job_directory()
+
 
 class HostPlatformTests(unittest.TestCase):
     def test_only_arm64_macos_and_linux_hosts_are_supported(self):
@@ -1216,6 +1243,20 @@ class HostPlatformTests(unittest.TestCase):
             (installer / host_platform.HOST_SUPPORT_MARKER).unlink()
             with self.assertRaisesRegex(RuntimeError, 'no Linux host support'):
                 host_platform.select_runtime(bundled, installer, host_platform.LINUX)
+
+    def test_optional_emulator_flags_follow_the_installed_build(self):
+        def runner(output):
+            return lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, output, '')
+        new = '    -crash-report-mode <mode>  crash reporting\n    -no-window  headless\n'
+        old = '    -no-window  headless\n    -crash-report  legacy\n'
+        self.assertTrue(host_platform.emulator_supports('/sdk', '-crash-report-mode', runner(new)))
+        self.assertFalse(host_platform.emulator_supports('/sdk', '-crash-report-mode', runner(old)))
+        self.assertFalse(host_platform.emulator_supports('/missing-sdk', '-crash-report-mode'))
+        self.assertEqual(host_platform.crash_report_options('/sdk', host_platform.MACOS, lambda *_: False),
+                         ['-crash-report-mode', 'never'])
+        self.assertEqual(host_platform.crash_report_options('/sdk', host_platform.LINUX, lambda *_: False), [])
+        self.assertEqual(host_platform.crash_report_options('/sdk', host_platform.LINUX, lambda *_: True),
+                         ['-crash-report-mode', 'never'])
 
     def test_copy_command_uses_each_filesystem_clone(self):
         self.assertEqual(host_platform.copy_command(host_platform.MACOS, 'a', 'b')[:3], ['cp', '-c', '-p'])
