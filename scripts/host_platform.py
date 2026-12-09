@@ -24,7 +24,7 @@ KVM_DEVICE = '/dev/kvm'
 BOOT_TIMEOUT = 300
 TCG_QEMU_OPTIONS = ('-qemu', '-cpu', 'max', '-machine', 'gic-version=3')
 TCG_BOOT_TIMEOUT = 4 * 3600
-TCG_TIMEOUT_SCALE = 10
+TCG_TIMEOUT_SCALE = 30
 # HyperOS BootMonitor runs inside the hypsys_system service and reboots a guest
 # whose boot is still running after about 20 minutes, which software emulation
 # cannot meet. Its own switches live under /cache, which SELinux keeps it from
