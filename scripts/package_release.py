@@ -586,7 +586,8 @@ def default_release_version(variant, metadata):
 
 def runtime_files():
     """Explicit portable sources and reviewed offline assets, excluding user state."""
-    paths = {'Install.command': REPO_ROOT / 'Install.command', 'install.sh': REPO_ROOT / 'install.sh'}
+    paths = {'Install.command': REPO_ROOT / 'Install.command', 'Install.sh': REPO_ROOT / 'Install.sh',
+             'install.sh': REPO_ROOT / 'install.sh'}
     for directory, patterns in {'scripts': ('*.py',), 'config': ('*.ini', '*.xml', '*.json', '*.sh', '*.rc'),
                                 'native': ('*.S', '*.c', '*.cpp', '*.m')}.items():
         for pattern in patterns:

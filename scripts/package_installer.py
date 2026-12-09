@@ -25,11 +25,13 @@ def package(directory, version=VERSION):
     archive = directory / f'HyperOS-AVD-Installer-v{version}-macos-arm64.zip'
     metadata = {'project': 'HyperOS-AVD', 'type': 'installer', 'schema': 1,
                 'version': version, 'tag': 'installer-v' + version, 'platform': 'macos-arm64',
+                # The archive name and 'platform' stay macOS for older bootstraps.
+                'platforms': ['macos-arm64', 'linux-arm64'],
                 'prerelease': False, 'files': files, 'bootstrap': {'name': 'install.sh', **files['install.sh']}}
     with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED) as zip:
         for relative, path in paths.items():
             entry = zipfile.ZipInfo('HyperOS-AVD/' + relative)
-            entry.external_attr = (0o100755 if relative.endswith('.command') else 0o100644) << 16
+            entry.external_attr = (0o100755 if relative.endswith(('.command', '.sh')) else 0o100644) << 16
             entry.compress_type = zipfile.ZIP_DEFLATED
             zip.writestr(entry, path.read_bytes())
             if sha256(path) != files[relative]['sha256']:

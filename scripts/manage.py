@@ -26,6 +26,7 @@ import common
 import setup
 from https_transport import secure_urlopen
 from common import REPO_ROOT, avd_home, host_check, port_free, sdk_path, sha256
+import host_platform
 
 VERSION = '1.3.1'
 MODULE_UPGRADE_PREFLIGHT = 'phone-owned-module-guards-v1'
@@ -459,10 +460,10 @@ def lock(root):
 
 
 def clone(source, target):
-    """Use APFS clones where possible; copy across volumes as a fallback."""
+    """Use APFS/reflink clones where possible; copy across volumes as a fallback."""
     source, target = Path(source), Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(['cp', '-c', '-p', str(source), str(target)], capture_output=True)
+    result = subprocess.run(host_platform.copy_command(host_check(), source, target), capture_output=True)
     if result.returncode:
         shutil.copy2(source, target)
     return target
@@ -478,7 +479,7 @@ def backup(root, name):
     for path in (folder / 'avd').rglob('*') if (folder / 'avd').exists() else ():
         if path.is_file() and not path.is_symlink() and ('userdata' in path.name or 'encryption' in path.name):
             hashes[path.relative_to(folder).as_posix()] = sha256(path)
-    for source in (root / 'local', root / 'Start.command'):
+    for source in (root / 'local', root / 'Start.command', root / 'Start.sh'):
         if source.is_dir():
             shutil.copytree(source, folder / 'local', ignore=shutil.ignore_patterns('.manager.lock'), copy_function=clone)
         elif source.is_file():
@@ -1137,24 +1138,42 @@ def point(root, target):
         temporary.replace(path)
 
 
-def wrapper(root):
-    file = root / 'Start.command'
-    file.write_text('''#!/bin/zsh
-cd "${0:A:h}" || exit 1
-exec python3 - "$PWD" <<'PYTHON'
-import json, os, pathlib, subprocess, sys, tempfile
+START_PYTHON = '''import json, os, pathlib, subprocess, sys, tempfile
 root = pathlib.Path(sys.argv[1])
 state = json.loads((root / 'local/manager.json').read_text())
+runtime = root / state['runtime']
+if not (runtime / 'scripts/host_platform.py').is_file() and state.get('host_runtime'):
+    # A release runtime without Linux support runs through the installer's
+    # host layer only while all firmware-side files stay byte-identical.
+    sys.path.insert(0, str(pathlib.Path(state['host_runtime']) / 'scripts'))
+    import host_platform
+    runtime = host_platform.select_runtime(runtime, state['host_runtime'])
 env = dict(os.environ, HYPEROS_AVD_WORKSPACE=str(root))
 for name in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
     env.pop(name, None)
 with tempfile.TemporaryDirectory(prefix='python-launch-', dir=root / 'local') as cache:
     env['PYTHONPYCACHEPREFIX'] = cache
-    result = subprocess.call([sys.executable, '-B', str(root / state['runtime'] / 'scripts/launch.py')], env=env)
+    result = subprocess.call([sys.executable, '-B', str(runtime / 'scripts/launch.py'), *sys.argv[2:]], env=env)
 raise SystemExit(result)
-PYTHON
+'''
+
+
+def wrapper(root):
+    """Write the instance launchers: Start.command (macOS zsh) and Start.sh (POSIX sh)."""
+    file = root / 'Start.command'
+    file.write_text('''#!/bin/zsh
+cd "${0:A:h}" || exit 1
+exec python3 - "$PWD" <<'PYTHON'
+''' + START_PYTHON + '''PYTHON
 ''')
     file.chmod(0o755)
+    portable = root / 'Start.sh'
+    portable.write_text('''#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec python3 - "$PWD" "$@" <<'PYTHON'
+''' + START_PYTHON + '''PYTHON
+''')
+    portable.chmod(0o755)
 
 
 def restore(root, folder):
@@ -1212,10 +1231,11 @@ def restore(root, folder):
         clone(folder / 'registry.ini', registry)
     elif registry.exists():
         registry.unlink()
-    if (folder / 'Start.command').exists():
-        clone(folder / 'Start.command', root / 'Start.command')
-    else:
-        (root / 'Start.command').unlink(missing_ok=True)
+    for launcher in ('Start.command', 'Start.sh'):
+        if (folder / launcher).exists():
+            clone(folder / launcher, root / launcher)
+        else:
+            (root / launcher).unlink(missing_ok=True)
     (root / 'local/upgrade-pending.json').unlink(missing_ok=True)
     say('已恢复升级前的镜像、配置和用户数据。', 'Previous firmware, configuration and userdata restored.')
 
@@ -1254,8 +1274,12 @@ def switch(root, target, manifest, name, port, sdk, options, folder, camera=Fals
             clone(root / 'images/userdata.img', userdata)
             resize(sdk, data, capacity)
         runtime = target / 'runtime' if (target / 'runtime/scripts/launch.py').is_file() else REPO_ROOT
-        json_write(root / 'local/manager.json', {'schema': 1, 'version': manifest['version'],
-            'runtime': os.path.relpath(runtime, root), 'backup': str(folder)})
+        state = {'schema': 1, 'version': manifest['version'],
+                 'runtime': os.path.relpath(runtime, root), 'backup': str(folder)}
+        installer = host_platform.overlay_installer(runtime, REPO_ROOT)
+        if installer is not None:
+            state['host_runtime'] = installer
+        json_write(root / 'local/manager.json', state)
         wrapper(root)
         (root / 'local/upgrade-pending.json').unlink()
     except BaseException:
@@ -1364,7 +1388,11 @@ def install_via_runtime(root, manifest_path, manifest, name, port, sdk, options,
         env['PYTHONPYCACHEPREFIX'] = str(temporary / 'bytecode')
         env['HYPEROS_AVD_WORKSPACE'] = str(root)
         verify_staged(target, manifest)
-        subprocess.run([sys.executable, '-B', str(target / ENTRYPOINT), '--request', str(request),
+        # A release runtime without Linux host support installs through this
+        # installer's identical firmware logic (see host_platform.select_runtime).
+        runtime = host_platform.select_runtime(target / 'runtime', REPO_ROOT)
+        entrypoint = runtime / Path(ENTRYPOINT).relative_to('runtime')
+        subprocess.run([sys.executable, '-B', str(entrypoint), '--request', str(request),
                         '--report', str(report)], cwd=temporary, env=env, check=True)
         if report.is_symlink() or not report.is_file():
             raise RuntimeError('Verified runtime did not return an installation report.')
@@ -1456,7 +1484,8 @@ def install_transaction(root, manifest_path, name, port, sdk, options, camera=Fa
                 restore(root, folder)
                 raise
         switch(root, target, manifest, name, port, sdk, options, folder, camera)
-    print(tr('安装完成：', 'Installed: ') + str(root / 'Start.command'), flush=True)
+    launcher = 'Start.sh' if host_check() == host_platform.LINUX else 'Start.command'
+    print(tr('安装完成：', 'Installed: ') + str(root / launcher), flush=True)
     return folder
 
 
@@ -1464,6 +1493,7 @@ def start(instance, headless=False, skip_oobe=False):
     root = instance['root']
     state = root / 'local/manager.json'
     runtime = root / json.loads(state.read_text())['runtime'] if state.is_file() else REPO_ROOT
+    runtime = host_platform.select_runtime(runtime, REPO_ROOT)
     env = dict(os.environ, HYPEROS_AVD_WORKSPACE=str(root))
     for key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
         env.pop(key, None)
