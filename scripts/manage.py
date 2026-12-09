@@ -580,6 +580,8 @@ def prepare_storage(root, name, port, sdk, gib, folder):
         'Checking the decrypted userdata filesystem; a full backup is saved.')
     log = folder / 'storage-repair-emulator.log'
     process, validated_guest, record = None, False, None
+    software = host_platform.software_emulation(host_platform.acceleration(host_check())[0])
+    next_guard = 0.0
     try:
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
@@ -598,6 +600,11 @@ def prepare_storage(root, name, port, sdk, gib, folder):
                     if identity.stdout.splitlines()[:1] != [name]:
                         raise RuntimeError('Storage repair connected to a different AVD.')
                     validated_guest = True
+                    if software and time.monotonic() >= next_guard:
+                        # Same slow-boot protection as a normal TCG launch.
+                        from launch import GUARD_INTERVAL, guard_slow_boot
+                        guard_slow_boot(config)
+                        next_guard = time.monotonic() + GUARD_INTERVAL
                     boot = common.adb(config, 'shell', 'getprop sys.boot_completed',
                                       capture_output=True, text=True, timeout=15)
                     if boot.returncode == 0 and boot.stdout.strip() == '1':
@@ -1072,6 +1079,10 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
         if avd.stdout.splitlines()[:1] != [name]:
             raise RuntimeError('Upgrade staging connected to a different AVD.')
         validated_guest = True
+        if host_platform.software_emulation(host_platform.acceleration(host_check())[0]):
+            # The previous firmware's module audit runs while that guest boots.
+            from launch import guard_slow_boot
+            guard_slow_boot(config)
         validate_upgrade_guest(config, profile['incremental'])
         guarded = []
         if legacy or profile['hyperos'] == '4.0.17.0.XFRCNXM':

@@ -77,6 +77,8 @@ class ManageGuestStorageTests(unittest.TestCase):
         self.install_mock('resize', patch.object(manage, 'resize', side_effect=self.resize))
         self.install_mock('popen', patch.object(manage.subprocess, 'Popen', side_effect=self.spawn))
         self.install_mock('adb', patch.object(common, 'adb', side_effect=self.adb))
+        # These fixtures model the macOS helper boot; the TCG guard has its own test.
+        self.install_mock('host', patch('host_platform.current', return_value='macos-arm64'))
         self.install_mock('sleep', patch.object(manage.time, 'sleep'))
         self.install_mock('publish', patch.object(userdata_resize, 'publish_guest_capacity', side_effect=self.publish, create=True))
         self.install_mock('features', patch('launch.vulkan_features', return_value=['-feature', 'VerifiedVulkan']))
@@ -163,6 +165,19 @@ class ManageGuestStorageTests(unittest.TestCase):
         self.assertTrue(self.mocks['popen'].call_args.kwargs['start_new_session'])
         for name, data in self.protected.items():
             self.assertEqual((self.avd / name).read_bytes(), data)
+
+    def test_software_emulated_helper_boot_applies_the_slow_boot_guard(self):
+        self.mocks['host'].return_value = 'linux-arm64'
+        with patch('host_platform.kvm_usable', return_value=False), \
+                patch('host_platform.emulator_supports', return_value=False), \
+                patch('launch.guard_slow_boot', side_effect=lambda config: self.events.append('guard')) as guard:
+            self.prepare()
+        guard.assert_called_once()
+        self.assertEqual(guard.call_args.args[0]['port'], self.port)
+        self.assertLess(self.events.index('guard'), self.events.index('verify-and-grow'))
+        command = self.mocks['popen'].call_args.args[0]
+        self.assertEqual(command[command.index('-accel') + 1], 'off')
+        self.assertEqual(command[-5:], ['-qemu', '-cpu', 'max', '-machine', 'gic-version=3'])
 
     def test_unknown_firmware_variant_refuses_before_spawn(self):
         self.manifest['variant'] = 'foreign-firmware'
