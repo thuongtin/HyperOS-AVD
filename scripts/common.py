@@ -125,5 +125,8 @@ def runtime():
 
 def adb(config, *arguments, **kwargs):
     # There is deliberately no global server reset or implicit device selection.
+    if kwargs.get('timeout') is not None:
+        # Software CPU emulation answers each guest command far more slowly.
+        kwargs['timeout'] = kwargs['timeout'] * host_platform.timeout_scale()
     return subprocess.run([str(Path(config['sdk']) / 'platform-tools/adb'),
                            '-s', f"emulator-{config['port']}", *arguments], **kwargs)

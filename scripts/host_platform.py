@@ -24,6 +24,7 @@ KVM_DEVICE = '/dev/kvm'
 BOOT_TIMEOUT = 300
 TCG_QEMU_OPTIONS = ('-qemu', '-cpu', 'max', '-machine', 'gic-version=3')
 TCG_BOOT_TIMEOUT = 4 * 3600
+TCG_TIMEOUT_SCALE = 10
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
 
@@ -124,6 +125,23 @@ def qemu_options(acceleration_options):
     if list(acceleration_options) == ['-accel', 'off']:
         return list(TCG_QEMU_OPTIONS)
     return []
+
+
+def timeout_scale(environment=None):
+    """Multiplier for per-command guest timeouts (HYPEROS_AVD_TIMEOUT_SCALE, 1-100)."""
+    environment = os.environ if environment is None else environment
+    value = environment.get('HYPEROS_AVD_TIMEOUT_SCALE', '1')
+    if not value.isdigit() or not 1 <= int(value) <= 100:
+        raise RuntimeError('HYPEROS_AVD_TIMEOUT_SCALE must be an integer from 1 to 100.')
+    return int(value)
+
+
+def software_timeout_scale(acceleration_options, environment=None):
+    """Default guest command multiplier for this launch, unless the user chose one."""
+    environment = os.environ if environment is None else environment
+    if 'HYPEROS_AVD_TIMEOUT_SCALE' in environment:
+        return timeout_scale(environment)
+    return TCG_TIMEOUT_SCALE if list(acceleration_options) == ['-accel', 'off'] else 1
 
 
 def boot_timeout(acceleration_options, environment=None):

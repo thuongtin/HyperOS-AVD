@@ -31,12 +31,16 @@ from userdata_resize import OfflineBackupRequiredError, OpaqueFilesystemError
 
 class LaunchBootMigrationTests(unittest.TestCase):
 
-    def initialize(self, supported=True, failure=None):
+    def initialize(self, supported=True, failure=None, slow_polls=0):
         order = []
         config = {'name': 'Any_Renamed_AVD', 'port': 5590}
+        slow = [slow_polls]
 
         def adb(_config, *arguments, **_kwargs):
             command = arguments[-1]
+            if command == 'getprop sys.boot_completed' and slow[0]:
+                slow[0] -= 1
+                raise subprocess.TimeoutExpired(['adb'], 15)
             if command == 'id':
                 output = 'uid=2000(shell)'
             elif command == "su -W -c 'id'":
@@ -84,6 +88,12 @@ class LaunchBootMigrationTests(unittest.TestCase):
         order, output, _, _ = self.initialize(failure='Unknown owned helper checksum')
         self.assertEqual(order, ['kernel', 'uninstall', 'lifecycle', 'native'])
         self.assertIn('kernel helper is preserved: Unknown owned helper checksum', output)
+        self.assertIn('HyperOS is ready', output)
+
+    def test_slow_guest_poll_timeouts_keep_waiting_for_boot(self):
+        with patch.object(launch.time, 'sleep'):
+            order, output, _, _ = self.initialize(slow_polls=2)
+        self.assertEqual(order, ['kernel', 'uninstall', 'lifecycle', 'native'])
         self.assertIn('HyperOS is ready', output)
 
     def test_other_os_does_not_invoke_os4_migrations(self):

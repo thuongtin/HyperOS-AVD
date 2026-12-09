@@ -1203,6 +1203,22 @@ class HostPlatformTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'BOOT_TIMEOUT'):
                 host_platform.boot_timeout(['-accel', 'on'], {'HYPEROS_AVD_BOOT_TIMEOUT': value})
 
+    def test_guest_command_timeouts_scale_under_software_emulation(self):
+        self.assertEqual(host_platform.software_timeout_scale(['-accel', 'on'], {}), 1)
+        self.assertEqual(host_platform.software_timeout_scale(['-accel', 'off'], {}), host_platform.TCG_TIMEOUT_SCALE)
+        self.assertEqual(host_platform.software_timeout_scale(['-accel', 'off'], {'HYPEROS_AVD_TIMEOUT_SCALE': '3'}), 3)
+        for value in ('0', '101', 'x'):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'TIMEOUT_SCALE'):
+                host_platform.timeout_scale({'HYPEROS_AVD_TIMEOUT_SCALE': value})
+        import common
+        config = {'sdk': '/sdk', 'port': 5580}
+        with patch.dict(os.environ, {'HYPEROS_AVD_TIMEOUT_SCALE': '10'}), \
+                patch.object(common.subprocess, 'run') as run:
+            common.adb(config, 'shell', 'id', timeout=15)
+            common.adb(config, 'shell', 'id')
+        self.assertEqual(run.call_args_list[0].kwargs['timeout'], 150)
+        self.assertNotIn('timeout', run.call_args_list[1].kwargs)
+
     def test_gpu_mode_defaults_per_host_and_rejects_unknown_values(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(host_platform.gpu_mode(host_platform.MACOS), 'host')

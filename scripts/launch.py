@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -177,10 +178,13 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300):
         raise RuntimeError('KernelSU root/enforcing validation failed: ' + result.stdout + result.stderr)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
-        completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
-                        text=True, timeout=15)
-        if completed.returncode == 0 and completed.stdout.strip() == '1':
-            break
+        try:
+            completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
+                            text=True, timeout=15)
+            if completed.returncode == 0 and completed.stdout.strip() == '1':
+                break
+        except subprocess.TimeoutExpired:
+            pass
         time.sleep(3)
     else:
         raise RuntimeError(f'Boot did not finish within {wait // 60} minutes. '
@@ -271,6 +275,8 @@ def main():
     acceleration, warning = host_platform.acceleration(host)
     if warning:
         print('Warning: ' + warning, flush=True)
+    # Guest commands issued by this launch and its setup helpers inherit it.
+    os.environ['HYPEROS_AVD_TIMEOUT_SCALE'] = str(host_platform.software_timeout_scale(acceleration))
     command = [str(Path(config['sdk']).resolve() / 'emulator/emulator'), '-avd', config['name'],
                '-sysdir', str(ROOT / 'images'), '-port', str(config['port']),
                '-no-snapshot-load', '-no-snapshot-save', *acceleration,
