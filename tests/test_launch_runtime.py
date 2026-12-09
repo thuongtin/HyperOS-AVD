@@ -164,6 +164,11 @@ class LaunchBootMigrationTests(unittest.TestCase):
         self.assertIn('[ "$(getprop sys.boot_completed)" != 1 ]', loop)
         self.assertIn('[ $i -lt 60 ]', loop)  # bounded: 600 s of 10 s polls
         self.assertTrue(loop.endswith('start hypsys_system'))
+        # The guest waits at least as long as the launcher's own boot wait.
+        with patch.dict(os.environ, {'HYPEROS_AVD_BOOT_TIMEOUT': '21605'}):
+            self.assertIn('[ $i -lt 2161 ]', host_platform.boot_monitor_restore())
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIn(f'[ $i -lt {host_platform.TCG_BOOT_TIMEOUT // 10} ]', host_platform.boot_monitor_restore())
         # The pause and its restore are one root command, so a cancelled or
         # timed-out launch cannot leave the service stopped.
         replies = iter([Mock(returncode=0, stdout='running\n\n30\nskip\nskip\ntrue\n', stderr=''),
