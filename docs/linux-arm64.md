@@ -57,7 +57,7 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 
 - Linux 默认使用 `swiftshader_indirect`，由 CPU 完成 OpenGL ES 与 Vulkan 渲染，适用于没有 GPU 的服务器和虚拟机。
 - 主机有可用的 GPU 驱动时，可以改用 `host` 模式：`HYPEROS_AVD_GPU=host ./Start.sh`，或直接运行 `launch.py --gpu host`。
-- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会改用模拟 CPU（`-cpu max`）与 GICv3，把开机等待时间延长到 4 小时，并把单条 adb 命令的超时放大 10 倍。可通过 `HYPEROS_AVD_BOOT_TIMEOUT`（秒）和 `HYPEROS_AVD_TIMEOUT_SCALE`（1–100）调整。
+- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会改用模拟 CPU（`-cpu max`）与 GICv3，把开机等待时间延长到 4 小时，并把单条 adb 命令的超时放大 30 倍。可通过 `HYPEROS_AVD_BOOT_TIMEOUT`（秒）和 `HYPEROS_AVD_TIMEOUT_SCALE`（1–100）调整。
 - 手机 OS4 默认使用 Vulkan 渲染界面，Emulator 需要在宿主机上提供 Vulkan。部分社区构建没有附带 SwiftShader 的 Vulkan 库，日志中会出现 `Failed to initialize global Vulkan emulation`，此时系统界面全部由客户机 CPU 绘制，开机会慢很多。可以安装 Mesa 的 CPU Vulkan 驱动（lavapipe），再让 SDK 使用系统的 Vulkan loader：
   ```sh
   sudo apt install mesa-vulkan-drivers
@@ -67,9 +67,19 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
   ```
   之后日志会显示 `Selecting Vulkan device: llvmpipe`。
 
-### 没有 KVM 时的已知限制
+### 没有 KVM 时的开机
 
-HyperOS 内置的开机监控（BootMonitor）会在开机约 20 分钟仍未完成时重启系统。在 4 核 Ampere 云服务器上用软件模拟实测，内核约 1 分钟启动，adb 在 12–17 分钟上线，`system_server` 可以运行，SELinux 保持 Enforcing，但在开机监控的时限内无法完成首次开机，系统会反复重启。因此没有 KVM 的主机目前只适合验证安装流程和排查问题，日常使用请在提供 `/dev/kvm` 的主机上运行。
+软件模拟下首次开机远慢于真机，会先后触发两道看门狗：HyperOS 的开机监控（BootMonitor，开机约 20 分钟未完成就重启系统）和 Android 框架的 Watchdog（PackageManager 首次扫描阻塞主线程时结束 `system_server`）。安装或升级后的开机还会先校验全部应用（开机 dexopt），软件模拟下需要数小时。启动脚本仅在软件模拟时做以下处理，有 KVM 的主机和 macOS 不受影响：
+
+- 拿到 KernelSU root 后，在开机完成前暂停 `hypsys_system` 服务（BootMonitor 所在的进程），开机完成后立即恢复。
+- 用 `resetprop` 把 `ro.hw_timeout_multiplier` 设为 30，按 Android 为慢速设备预留的方式放宽 Watchdog 和 ANR 超时。
+- 临时关闭 RescueParty（`persist.sys.disable_rescue`），避免慢速开机中 `system_server` 多次重启后提示清除数据。
+- 跳过开机 dexopt（`pm.dexopt.boot-after-ota=skip`），应用改由系统空闲时的后台 dexopt 编译。
+- 关闭开机动画，减少客户机 CPU 占用。
+
+这些调整只在当次开机有效，不写入镜像，也不保存到用户数据，SELinux 保持 Enforcing。全新实例的第一次开机还没有 root，可能会被 BootMonitor 重启一次，启动脚本会在下一次开机时继续完成设置。在拿到 root 之前就已启动的 `system_server` 仍按原超时运行，可能再被 Watchdog 重启一次，之后的进程会使用放宽后的超时。
+
+在 4 核 Ampere 云服务器（无 KVM，3 个虚拟 CPU、6 GiB 内存）上实测全新安装的手机版：模拟器启动后约 1 小时 27 分钟 `sys.boot_completed` 变为 1，其间 BootMonitor 重启一次、`system_server` 重启一次；开机完成后系统持续运行，未再被重启。软件模拟只适合验证和排查，日常使用请提供 `/dev/kvm`。
 
 ## 与 macOS 的差异
 
