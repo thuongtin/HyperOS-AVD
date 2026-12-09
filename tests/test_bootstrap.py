@@ -76,10 +76,10 @@ class BootstrapTests(unittest.TestCase):
             # Existing macOS-only installers stay valid on macOS but are refused on Linux.
             with patch.object(bootstrap, 'remote_json', return_value=info):
                 self.assertEqual(bootstrap.metadata(release, 'macos-arm64')[0], info)
-                with self.assertRaisesRegex(RuntimeError, 'Install.sh'):
+                with self.assertRaisesRegex(RuntimeError, 'Install-Linux.sh'):
                     bootstrap.metadata(release, 'linux-arm64')
             linux = {**info, 'platforms': ['macos-arm64', 'linux-arm64'],
-                     'files': {**info['files'], 'Install.sh': {'size': 1, 'sha256': '0' * 64}}}
+                     'files': {**info['files'], 'Install-Linux.sh': {'size': 1, 'sha256': '0' * 64}}}
             with patch.object(bootstrap, 'remote_json', return_value=linux):
                 self.assertEqual(bootstrap.metadata(release, 'linux-arm64')[0], linux)
             without_launcher = {**linux, 'files': info['files']}

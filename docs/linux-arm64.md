@@ -32,10 +32,10 @@ Google 目前只为 macOS 和 x86_64 Linux 发布预编译的 Android Emulator �
 ```sh
 git clone https://github.com/NEORUAA/HyperOS-AVD.git
 cd HyperOS-AVD
-./Install.sh
+./Install-Linux.sh
 ```
 
-`Install.sh` 会打开与 macOS 相同的交互式安装器。也可以直接用命令行安装最新的手机版并启动：
+`Install-Linux.sh` 会打开与 macOS 相同的交互式安装器。也可以直接用命令行安装最新的手机版并启动：
 
 ```sh
 python3 scripts/manage.py install --variant os4-official \

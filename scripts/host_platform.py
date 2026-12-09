@@ -32,7 +32,7 @@ TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software C
 # when every other runtime file is byte-identical (see select_runtime).
 HOST_SUPPORT_MARKER = 'scripts/host_platform.py'
 HOST_LAYER = frozenset({
-    'Install.command', 'install.sh', 'Install.sh', 'Start.sh',
+    'Install.command', 'install.sh', 'Install-Linux.sh', 'Start.sh',
     'scripts/common.py', 'scripts/host_adb.py', 'scripts/host_color.py',
     'scripts/host_launch.py', 'scripts/host_launch_linux.py', 'scripts/host_platform.py',
     'scripts/launch.py', 'scripts/manage.py', 'scripts/package_installer.py',
@@ -196,7 +196,7 @@ def supports_host(runtime):
 def _runtime_files(root):
     root = Path(root)
     found = set()
-    for name in ('Install.command', 'Install.sh', 'install.sh'):
+    for name in ('Install.command', 'Install-Linux.sh', 'install.sh'):
         if (root / name).is_file():
             found.add(name)
     for tree in RUNTIME_TREES:

@@ -285,10 +285,10 @@ def metadata(release, host='macos-arm64'):
     if host != 'macos-arm64':
         platforms = data.get('platforms')
         # The archive keeps its historical macOS name; Linux support is declared here.
-        if not isinstance(platforms, list) or host not in platforms or 'Install.sh' not in files:
+        if not isinstance(platforms, list) or host not in platforms or 'Install-Linux.sh' not in files:
             raise RuntimeError('The latest stable installer does not support ' + host + ' yet. '
-                               'Clone the repository and run ./Install.sh instead / '
-                               '当前正式安装器尚不支持 ' + host + '，请克隆仓库后运行 ./Install.sh。')
+                               'Clone the repository and run ./Install-Linux.sh instead / '
+                               '当前正式安装器尚不支持 ' + host + '，请克隆仓库后运行 ./Install-Linux.sh。')
     for path, item in files.items():
         if not isinstance(path, str) or not isinstance(item, dict):
             raise RuntimeError('Invalid installer source metadata.')
@@ -418,7 +418,7 @@ def main():
         environment = dict(os.environ, HYPEROS_AVD_HOME=str(base))
         if host == 'macos-arm64':
             os.execve('/bin/zsh', ['zsh', str(installed / 'Install.command'), '--language', language], environment)
-        os.execve('/bin/sh', ['sh', str(installed / 'Install.sh'), '--language', language], environment)
+        os.execve('/bin/sh', ['sh', str(installed / 'Install-Linux.sh'), '--language', language], environment)
 
 
 if __name__ == '__main__':

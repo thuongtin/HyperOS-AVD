@@ -7,7 +7,7 @@ import zipfile
 
 from common import REPO_ROOT, sha256
 from manage import VERSION
-from package_release import runtime_files
+from package_release import require_case_unique, runtime_files
 
 
 def package(directory, version=VERSION):
@@ -21,6 +21,7 @@ def package(directory, version=VERSION):
     for path in build_host_color(REPO_ROOT):
         paths['tools/' + path.name] = path
     paths['docs/installing.md'] = REPO_ROOT / 'docs/installing.md'
+    require_case_unique(paths)
     files = {name: {'size': p.stat().st_size, 'sha256': sha256(p)} for name, p in paths.items()}
     archive = directory / f'HyperOS-AVD-Installer-v{version}-macos-arm64.zip'
     metadata = {'project': 'HyperOS-AVD', 'type': 'installer', 'schema': 1,
