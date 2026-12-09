@@ -29,6 +29,13 @@ from userdata_resize import OfflineBackupRequiredError, OpaqueFilesystemError
 
 'Keep optional legacy module migration ordered and local during initialization.'
 
+STATE_QUERY = ('getprop init.svc.hypsys_system; getprop sys.boot_completed; getprop ro.hw_timeout_multiplier; '
+               'getprop pm.dexopt.boot-after-ota; getprop pm.dexopt.boot-after-mainline-update')
+TUNE_COMMANDS = ['/data/adb/ksu/bin/resetprop ro.hw_timeout_multiplier 10',
+                 '/data/adb/ksu/bin/resetprop pm.dexopt.boot-after-ota skip',
+                 '/data/adb/ksu/bin/resetprop pm.dexopt.boot-after-mainline-update skip']
+
+
 class LaunchBootMigrationTests(unittest.TestCase):
 
     def initialize(self, supported=True, failure=None, slow_polls=0, software_emulation=False,
@@ -55,9 +62,10 @@ class LaunchBootMigrationTests(unittest.TestCase):
                 order.append('setup-interrupted')
                 monitor.update(state='running', multiplier='')  # a new boot resets both
                 return Mock(returncode=255, stdout='', stderr='device offline')
-            if command == 'getprop init.svc.hypsys_system; getprop sys.boot_completed; getprop ro.hw_timeout_multiplier':
-                return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{monitor['multiplier']}\n", stderr='')
-            if command == "su -W -c '/data/adb/ksu/bin/resetprop ro.hw_timeout_multiplier 10; stop hypsys_system'":
+            if command == STATE_QUERY:
+                tuned = '10\nskip\nskip' if monitor['multiplier'] else '\nverify\nverify'
+                return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{tuned}\n", stderr='')
+            if command == "su -W -c '" + '; '.join(TUNE_COMMANDS) + "; stop hypsys_system'":
                 order.append('hold')
                 monitor.update(state='stopped', multiplier='10')
                 return Mock(returncode=0, stdout='', stderr='')
@@ -150,15 +158,17 @@ class LaunchBootMigrationTests(unittest.TestCase):
 
     def test_boot_monitor_is_paused_only_while_it_can_still_reboot(self):
         config = {'port': 5590}
-        for state, held in (('running\n\n\n', True), ('stopped\n\n10\n', False), ('running\n1\n\n', False),
-                            ('\n\n10\n', False), ('stopped\n\n\n', False)):
+        tuned, untuned = '10\nskip\nskip\n', '\nverify\nverify\n'
+        for state, held, root_calls in (('running\n\n' + untuned, True, 1), ('stopped\n\n' + tuned, False, 0),
+                                        ('running\n1\n' + untuned, False, 0), ('\n\n' + tuned, False, 0),
+                                        ('stopped\n\n' + untuned, False, 1), ('running\n\n' + tuned, True, 1)):
             replies = iter([Mock(returncode=0, stdout=state, stderr=''), Mock(returncode=0, stdout='', stderr='')])
             with self.subTest(state=state), patch('sys.stdout', new_callable=io.StringIO), \
                     patch.object(launch, 'adb', side_effect=lambda *a, **k: next(replies)) as transport:
                 self.assertEqual(launch.guard_slow_boot(config), held)
-            # Only a running boot without the multiplier or with the monitor gets a root command.
-            self.assertEqual(transport.call_count, 2 if state in ('running\n\n\n', 'stopped\n\n\n') else 1)
-        replies = iter([Mock(returncode=0, stdout='running\n\n\n', stderr=''),
+            # Only a running boot that still needs a change gets one root command.
+            self.assertEqual(transport.call_count, 1 + root_calls)
+        replies = iter([Mock(returncode=0, stdout='running\n\n' + untuned, stderr=''),
                         Mock(returncode=1, stdout='', stderr='su: not found')])
         with patch.object(launch, 'adb', side_effect=lambda *a, **k: next(replies)):
             self.assertFalse(launch.guard_slow_boot(config))

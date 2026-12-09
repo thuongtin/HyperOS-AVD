@@ -30,10 +30,17 @@ TCG_TIMEOUT_SCALE = 10
 # cannot meet. Its own switches live under /cache, which SELinux keeps it from
 # reading on the emulator, so TCG launches pause the service until boot completes.
 TCG_BOOT_MONITOR_SERVICE = 'hypsys_system'
-# The framework watchdog kills system_server when PackageManager's first scan
-# blocks its main thread for minutes under TCG; Android scales its watchdog and
-# ANR timeouts by this multiplier (normally set by slow virtual devices).
-TCG_TIMEOUT_MULTIPLIER_PROPERTY = ('ro.hw_timeout_multiplier', '10')
+# Runtime-only properties for a TCG boot (set with resetprop, never persisted):
+# the framework watchdog kills system_server while PackageManager's first scan
+# blocks its main thread, and Android scales its watchdog and ANR timeouts by
+# ro.hw_timeout_multiplier (normally set by slow virtual devices). Boot-time
+# dexopt after an install or upgrade takes hours under TCG; apps are compiled
+# by the regular background dexopt job instead.
+TCG_BOOT_PROPERTIES = (
+    ('ro.hw_timeout_multiplier', '10'),
+    ('pm.dexopt.boot-after-ota', 'skip'),
+    ('pm.dexopt.boot-after-mainline-update', 'skip'),
+)
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
 

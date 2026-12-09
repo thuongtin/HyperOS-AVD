@@ -149,20 +149,23 @@ def guard_slow_boot(config):
     """Under software emulation only: let a slow boot finish instead of restarting.
 
     With root available and boot still running, pause HyperOS BootMonitor and
-    scale Android's framework watchdog/ANR timeouts for this boot. Neither
-    change is persisted. Returns True when this call paused the service.
+    set the runtime-only TCG boot properties (watchdog/ANR timeout scale, no
+    boot-time dexopt). Nothing is persisted. Returns True when this call paused
+    the service.
     """
     service = host_platform.TCG_BOOT_MONITOR_SERVICE
-    name, value = host_platform.TCG_TIMEOUT_MULTIPLIER_PROPERTY
+    properties = host_platform.TCG_BOOT_PROPERTIES
     try:
-        state = adb(config, 'shell', f'getprop init.svc.{service}; getprop sys.boot_completed; getprop {name}',
-                    capture_output=True, text=True, timeout=15)
+        query = '; '.join([f'getprop init.svc.{service}', 'getprop sys.boot_completed',
+                           *(f'getprop {name}' for name, _ in properties)])
+        state = adb(config, 'shell', query, capture_output=True, text=True, timeout=15)
         lines = state.stdout.splitlines() if state.returncode == 0 else []
-        if len(lines) < 3 or lines[1].strip() == '1':
+        if len(lines) < 2 + len(properties) or lines[1].strip() == '1':
             return False
         pause = lines[0].strip() == 'running'
-        commands = ([f'/data/adb/ksu/bin/resetprop {name} {value}'] if lines[2].strip() != value else []) \
-            + ([f'stop {service}'] if pause else [])
+        commands = [f'/data/adb/ksu/bin/resetprop {name} {value}'
+                    for (name, value), current in zip(properties, lines[2:]) if current.strip() != value]
+        commands += [f'stop {service}'] if pause else []
         if not commands:
             return False
         result = adb(config, 'shell', 'su -W -c ' + shlex.quote('; '.join(commands)),
