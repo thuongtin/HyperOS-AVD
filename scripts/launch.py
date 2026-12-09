@@ -10,6 +10,7 @@ import subprocess
 import time
 
 from common import ROOT, adb, fetch_ksu, host_check, port_free, runtime
+import host_platform
 from setup import configure
 
 VULKAN_BASE_FEATURES = 'VulkanBatchedDescriptorSetUpdate'
@@ -143,8 +144,8 @@ def optional_patch(outcomes, feature, install, *arguments, **options):
     return result
 
 
-def initialize(config, bypass_oobe=False, rotate_window=True):
-    deadline = time.monotonic() + 300
+def initialize(config, bypass_oobe=False, rotate_window=True, wait=300):
+    deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         try:
             result = adb(config, 'shell', 'id', capture_output=True,
@@ -155,7 +156,8 @@ def initialize(config, bypass_oobe=False, rotate_window=True):
             pass
         time.sleep(3)
     else:
-        raise RuntimeError('ADB did not become ready within 5 minutes. Inspect logs/emulator-current.log.')
+        raise RuntimeError(f'ADB did not become ready within {wait // 60} minutes. '
+                           'Inspect logs/emulator-current.log.')
     if is_os4():
         from os4_defaults import apply_sensor_defaults
         apply_sensor_defaults(config)
@@ -173,7 +175,7 @@ def initialize(config, bypass_oobe=False, rotate_window=True):
                  capture_output=True, text=True, timeout=20)
     if 'uid=0(' not in result.stdout or 'Enforcing' not in result.stdout or result.returncode:
         raise RuntimeError('KernelSU root/enforcing validation failed: ' + result.stdout + result.stderr)
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
                         text=True, timeout=15)
@@ -181,7 +183,8 @@ def initialize(config, bypass_oobe=False, rotate_window=True):
             break
         time.sleep(3)
     else:
-        raise RuntimeError('Boot did not finish within 5 minutes. Inspect logs/emulator-current.log.')
+        raise RuntimeError(f'Boot did not finish within {wait // 60} minutes. '
+                           'Inspect logs/emulator-current.log.')
     if is_os4():
         from apply_kernelsu_update import install as update_ksu
         current_ksu = update_ksu(config, ROOT)
@@ -242,8 +245,11 @@ def main():
                         help='Disable macOS two-finger touch scrolling for this launch')
     parser.add_argument('--skip-oobe', action='store_true',
                         help='Skip Xiaomi provisioning and open the native launcher')
+    parser.add_argument('--gpu', choices=sorted(host_platform.GPU_MODES),
+                        help='Emulator GPU mode (default: host on macOS, swiftshader_indirect on Linux; '
+                             'or set HYPEROS_AVD_GPU)')
     args = parser.parse_args()
-    host_check()
+    host = host_check()
     config = runtime()
     port_free(config['port'])
     if not (ROOT / 'images/userdata.img').is_file():
@@ -262,10 +268,13 @@ def main():
     memory = str(int(properties.get('hw.ramSize', '2560')))
     build = ROOT / 'local/build.json'
     cores = str(int(properties.get('hw.cpu.ncore', '2')))
+    acceleration, warning = host_platform.acceleration(host)
+    if warning:
+        print('Warning: ' + warning, flush=True)
     command = [str(Path(config['sdk']).resolve() / 'emulator/emulator'), '-avd', config['name'],
                '-sysdir', str(ROOT / 'images'), '-port', str(config['port']),
-               '-no-snapshot-load', '-no-snapshot-save', '-accel', 'on', '-gpu', 'host',
-               '-memory', memory, '-cores', cores]
+               '-no-snapshot-load', '-no-snapshot-save', *acceleration,
+               '-gpu', host_platform.gpu_mode(host, args.gpu), '-memory', memory, '-cores', cores]
     if args.diagnostic:
         command += ['-show-kernel', '-verbose']
     if is_os4():
@@ -282,17 +291,18 @@ def main():
     if args.headless:
         command += ['-no-window']
     from host_color import environment
+    hooks = host_platform.host_hooks_supported(host)
     launch_environment = environment(ROOT, config['name'],
-                                     enabled=not (args.headless or args.no_host_color_fix),
-                                     multi_display=not args.headless,
-                                     trackpad=not (args.headless or args.no_host_trackpad),
-                                     emulator=Path(config['sdk']).resolve() /
-                                     'emulator/qemu/darwin-aarch64/qemu-system-aarch64')
+                                     enabled=hooks and not (args.headless or args.no_host_color_fix),
+                                     multi_display=hooks and not args.headless,
+                                     trackpad=hooks and not (args.headless or args.no_host_trackpad),
+                                     emulator=host_platform.qemu_binary(Path(config['sdk']).resolve(), host))
     from host_launch import start
     process = start(ROOT, config, command, launch_environment, log)
     print(f"Starting {config['name']} (PID {process.pid}, {process.service}). Log: {log}", flush=True)
     # The emulator stays running if setup fails; evidence and userdata are retained.
-    initialize(config, bypass_oobe=args.skip_oobe, rotate_window=not args.headless)
+    initialize(config, bypass_oobe=args.skip_oobe, rotate_window=not args.headless,
+               wait=host_platform.boot_timeout(acceleration))
 
 
 if __name__ == '__main__':

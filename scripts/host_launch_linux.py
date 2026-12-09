@@ -1,0 +1,128 @@
+"""Start an owned Emulator in its own Linux session, detached from the caller.
+
+Linux has no per-user GUI launchd domain. The Emulator runs as a new session
+leader so closing the terminal does not stop it. A private ownership record
+identifies the running process by PID, kernel start time and command digest;
+an active owned Emulator is never stopped, replaced or restarted.
+"""
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from host_launch import LABEL_PREFIX, owned_directory, owned_file, write_private
+
+STARTUP_GRACE = 3.0
+
+
+@dataclass(frozen=True)
+class SessionResult:
+    pid: int
+    service: str
+
+
+def command_digest(command):
+    return hashlib.sha256(json.dumps(command, separators=(',', ':')).encode()).hexdigest()
+
+
+def process_start_time(pid, proc=Path('/proc')):
+    """Kernel start time in clock ticks, or None when the PID is gone."""
+    try:
+        data = (Path(proc) / str(pid) / 'stat').read_text()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    # The command name may contain spaces or parentheses; fields follow the last ')'.
+    fields = data[data.rfind(')') + 2:].split()
+    if len(fields) < 20 or not fields[19].isdigit():
+        return None
+    return int(fields[19])
+
+
+def process_command(pid, proc=Path('/proc')):
+    try:
+        raw = (Path(proc) / str(pid) / 'cmdline').read_bytes()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    return [part.decode(errors='surrogateescape') for part in raw.split(b'\0') if part]
+
+
+def record_active(record, proc=Path('/proc')):
+    """True only when the recorded PID is still the same owned Emulator process."""
+    pid, started = record.get('pid'), record.get('start_time')
+    if type(pid) is not int or pid <= 0 or type(started) is not int:
+        return False
+    if process_start_time(pid, proc) != started:
+        return False
+    current = process_command(pid, proc)
+    # The SDK launcher may re-exec itself; keep the owned AVD/port binding.
+    return bool(current) and all(value in current for value in (record['name'], str(record['port'])))
+
+
+def read_record(path):
+    if not path.exists() and not path.is_symlink():
+        return None
+    owned_file(path)
+    if path.stat().st_size > 65536:
+        raise RuntimeError('Oversized Emulator session record was preserved: ' + str(path))
+    try:
+        record = json.loads(path.read_text())
+    except ValueError as error:
+        raise RuntimeError('Invalid Emulator session record was preserved: ' + str(path)) from error
+    if not isinstance(record, dict) or record.get('schema') != 1:
+        raise RuntimeError('Unknown Emulator session record was preserved: ' + str(path))
+    return record
+
+
+def archive_log(log):
+    """Keep the previous log, including a macOS-created bridge link, as history."""
+    if not log.exists() and not log.is_symlink():
+        return
+    info = log.lstat()
+    if info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise RuntimeError('Refused an unowned or aliased Emulator log: ' + str(log))
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    archive = log.parent / ('emulator-' + stamp + '.log')
+    if archive.exists() or archive.is_symlink():
+        raise RuntimeError('Emulator log archive path already exists; evidence was preserved.')
+    log.rename(archive)
+
+
+def start(directory, root, name, port, avd, executable, command, environment, log,
+          proc=Path('/proc'), popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+    owned_directory(directory, private=True)
+    label = LABEL_PREFIX + hashlib.sha256(str(avd).encode()).hexdigest()[:24]
+    service = 'session/' + label
+    path = directory / (label + '.session.json')
+    previous = read_record(path)
+    if previous is not None:
+        if previous.get('workspace') != str(root) or previous.get('avd') != str(avd):
+            raise RuntimeError('Emulator session record belongs to another workspace; it was preserved.')
+        if record_active(previous, proc):
+            raise RuntimeError(f"This Emulator is already running (PID {previous['pid']}); "
+                               'no process was stopped.')
+    archive_log(log)
+    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'ab') as output:
+        process = popen(command, env=environment, stdin=subprocess.DEVNULL, stdout=output,
+                        stderr=subprocess.STDOUT, cwd=str(directory), start_new_session=True,
+                        close_fds=True)
+    started = process_start_time(process.pid, proc)
+    record = {'schema': 1, 'uid': os.getuid(), 'label': label, 'workspace': str(root),
+              'name': name, 'port': port, 'avd': str(avd), 'executable': str(executable),
+              'pid': process.pid, 'start_time': started, 'command_sha256': command_digest(command),
+              'log': str(log)}
+    expected = None
+    if path.exists():
+        expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    write_private(path, (json.dumps(record, sort_keys=True) + '\n').encode(), expected=expected)
+    deadline = clock() + STARTUP_GRACE
+    while clock() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'Emulator exited during startup (code {process.returncode}); '
+                               'inspect ' + str(log))
+        sleep(0.2)
+    return SessionResult(process.pid, service)

@@ -14,6 +14,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts'))
 import host_launch
+import host_launch_linux
+import host_platform
 import launch
 
 
@@ -45,7 +47,7 @@ class HostLaunchTests(unittest.TestCase):
         self.existing = None
         self.calls = []
         self.addCleanup(patch.stopall)
-        patch.object(host_launch.platform, 'system', return_value='Darwin').start()
+        patch.object(host_platform.platform, 'system', return_value='Darwin').start()
         patch.object(host_launch, 'job_directory', return_value=self.directory).start()
         self.control_patch = patch.object(host_launch, 'run_control', side_effect=self.run_control)
         self.control = self.control_patch.start()
@@ -984,7 +986,7 @@ class DiagnosticCommandTests(unittest.TestCase):
             for diagnostic in (False, True):
                 with self.subTest(diagnostic=diagnostic), \
                         patch.object(launch, 'ROOT', root), \
-                        patch.object(launch, 'host_check'), patch.object(launch, 'runtime', return_value=config), \
+                        patch.object(launch, 'host_check', return_value=host_platform.MACOS), patch.object(launch, 'runtime', return_value=config), \
                         patch.object(launch, 'port_free'), patch.object(launch, 'configure'), \
                         patch.object(launch, 'fetch_ksu'), patch.object(launch, 'prepare_userdata'), \
                         patch.object(launch, 'initialize') as initialize, \
@@ -999,7 +1001,44 @@ class DiagnosticCommandTests(unittest.TestCase):
                 self.assertEqual(command.count('-avd'), 1)
                 self.assertEqual(command[command.index('-memory') + 1], '6144')
                 self.assertEqual(arguments[3], {'HYPEROS_AVD_SRGB': '1'})
-                initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True)
+                initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True,
+                                                   wait=host_platform.BOOT_TIMEOUT)
+                self.assertEqual(command[command.index('-accel') + 1], 'on')
+                self.assertEqual(command[command.index('-gpu') + 1], 'host')
+
+    def test_linux_without_kvm_uses_software_emulation_and_no_macos_hooks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'images').mkdir()
+            (root / 'images/userdata.img').write_bytes(b'template')
+            avd = root / 'avd/Own_Device.avd'
+            avd.mkdir(parents=True)
+            (avd / 'config.ini').write_text('hw.ramSize=6144\nhw.cpu.ncore=4\n')
+            config = {'sdk': str(root / 'sdk'), 'name': 'Own_Device', 'port': 5586}
+            for kvm, accel, wait in ((False, 'off', host_platform.TCG_BOOT_TIMEOUT),
+                                     (True, 'on', host_platform.BOOT_TIMEOUT)):
+                with self.subTest(kvm=kvm), \
+                        patch.object(launch, 'ROOT', root), \
+                        patch.object(launch, 'host_check', return_value=host_platform.LINUX), \
+                        patch.object(launch, 'runtime', return_value=config), \
+                        patch.object(launch, 'port_free'), patch.object(launch, 'configure'), \
+                        patch.object(launch, 'fetch_ksu'), patch.object(launch, 'prepare_userdata'), \
+                        patch.object(launch, 'initialize') as initialize, \
+                        patch.object(host_platform, 'kvm_usable', return_value=kvm), \
+                        patch.dict(os.environ, {}, clear=False) as environment_variables, \
+                        patch('host_color.environment', return_value={}) as environment, \
+                        patch('host_launch.start', return_value=host_launch.LaunchResult(8123, 'session/x')) as start, \
+                        patch.object(sys, 'argv', ['launch.py']):
+                    environment_variables.pop('HYPEROS_AVD_GPU', None)
+                    environment_variables.pop('HYPEROS_AVD_BOOT_TIMEOUT', None)
+                    launch.main()
+                command = start.call_args.args[2]
+                self.assertEqual(command[command.index('-accel') + 1], accel)
+                self.assertEqual(command[command.index('-gpu') + 1], 'swiftshader_indirect')
+                environment.assert_called_once_with(
+                    root, config['name'], enabled=False, multi_display=False, trackpad=False,
+                    emulator=(root / 'sdk/emulator/qemu/linux-aarch64/qemu-system-aarch64').resolve())
+                initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True, wait=wait)
 
     def test_multi_display_discovery_uses_owned_gui_launch_without_guest_profile_gates(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1026,7 +1065,7 @@ class DiagnosticCommandTests(unittest.TestCase):
                     manifest.write_text(json.dumps(metadata))
                 with self.subTest(metadata=metadata, flags=flags), \
                         patch.object(launch, 'ROOT', root), \
-                        patch.object(launch, 'host_check'), patch.object(launch, 'runtime', return_value=config), \
+                        patch.object(launch, 'host_check', return_value=host_platform.MACOS), patch.object(launch, 'runtime', return_value=config), \
                         patch.object(launch, 'port_free'), patch.object(launch, 'configure'), \
                         patch.object(launch, 'fetch_ksu'), patch.object(launch, 'prepare_userdata'), \
                         patch.object(launch, 'initialize'), \
@@ -1054,6 +1093,7 @@ class OwnedUserLaunchDirectoryTests(unittest.TestCase):
             home = Path(temporary).resolve()
             account = type('Account', (), {'pw_dir': str(home)})()
             with patch.object(host_launch.pwd, 'getpwuid', return_value=account), \
+                    patch.object(host_platform, 'current', return_value=host_platform.MACOS), \
                     patch.dict(os.environ, {'HOME': '/Volumes/External/foreign-home'}):
                 directory = host_launch.job_directory()
             self.assertEqual(directory, home / 'Library/Application Support/HyperOS-AVD/launchd')
@@ -1071,9 +1111,218 @@ class OwnedUserLaunchDirectoryTests(unittest.TestCase):
             (support / 'HyperOS-AVD').symlink_to(foreign)
             account = type('Account', (), {'pw_dir': str(home)})()
             with patch.object(host_launch.pwd, 'getpwuid', return_value=account), \
+                    patch.object(host_platform, 'current', return_value=host_platform.MACOS), \
                     self.assertRaisesRegex(RuntimeError, 'aliased'):
                 host_launch.job_directory()
             self.assertEqual(list(foreign.iterdir()), [])
+
+    def test_linux_job_state_uses_private_xdg_state_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            account = type('Account', (), {'pw_dir': str(home)})()
+            with patch.object(host_launch.pwd, 'getpwuid', return_value=account), \
+                    patch.object(host_platform, 'current', return_value=host_platform.LINUX):
+                directory = host_launch.job_directory()
+            self.assertEqual(directory, home / '.local/state/HyperOS-AVD/launchd')
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertFalse((home / 'Library').exists())
+
+
+class HostPlatformTests(unittest.TestCase):
+    def test_only_arm64_macos_and_linux_hosts_are_supported(self):
+        self.assertEqual(host_platform.current('Darwin', 'arm64'), host_platform.MACOS)
+        self.assertEqual(host_platform.current('Linux', 'aarch64'), host_platform.LINUX)
+        self.assertEqual(host_platform.current('Linux', 'arm64'), host_platform.LINUX)
+        for system, machine in (('Linux', 'x86_64'), ('Darwin', 'x86_64'), ('Windows', 'ARM64'),
+                                ('FreeBSD', 'aarch64')):
+            with self.subTest(system=system, machine=machine), \
+                    self.assertRaisesRegex(RuntimeError, 'Linux arm64'):
+                host_platform.current(system, machine)
+
+    def test_host_paths_follow_each_platform_sdk_layout(self):
+        home, sdk = Path('/home/user'), Path('/sdk')
+        self.assertEqual(host_platform.default_sdk_paths(host_platform.MACOS, home),
+                         [home / 'Library/Android/sdk'])
+        self.assertEqual(host_platform.default_sdk_paths(host_platform.LINUX, home)[0], home / 'Android/Sdk')
+        self.assertEqual(host_platform.qemu_binary(sdk, host_platform.MACOS),
+                         sdk / 'emulator/qemu/darwin-aarch64/qemu-system-aarch64')
+        self.assertEqual(host_platform.qemu_binary(sdk, host_platform.LINUX),
+                         sdk / 'emulator/qemu/linux-aarch64/qemu-system-aarch64')
+        self.assertIn('apt install e2fsprogs', host_platform.install_hint(host_platform.LINUX, 'e2fsprogs'))
+        self.assertIn('brew install e2fsprogs', host_platform.install_hint(host_platform.MACOS, 'e2fsprogs'))
+        self.assertTrue(host_platform.host_hooks_supported(host_platform.MACOS))
+        self.assertFalse(host_platform.host_hooks_supported(host_platform.LINUX))
+
+    def test_linux_uses_kvm_when_usable_and_falls_back_to_tcg_with_a_warning(self):
+        self.assertEqual(host_platform.acceleration(host_platform.MACOS, kvm=False), (['-accel', 'on'], None))
+        self.assertEqual(host_platform.acceleration(host_platform.LINUX, kvm=True), (['-accel', 'on'], None))
+        options, warning = host_platform.acceleration(host_platform.LINUX, kvm=False)
+        self.assertEqual(options, ['-accel', 'off'])
+        self.assertIn('/dev/kvm', warning)
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertFalse(host_platform.kvm_usable(str(Path(temporary) / 'kvm')))
+        self.assertEqual(host_platform.boot_timeout(['-accel', 'on'], {}), host_platform.BOOT_TIMEOUT)
+        self.assertEqual(host_platform.boot_timeout(['-accel', 'off'], {}), host_platform.TCG_BOOT_TIMEOUT)
+        self.assertEqual(host_platform.boot_timeout(['-accel', 'off'], {'HYPEROS_AVD_BOOT_TIMEOUT': '900'}), 900)
+        for value in ('10', 'forever', '-5'):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'BOOT_TIMEOUT'):
+                host_platform.boot_timeout(['-accel', 'on'], {'HYPEROS_AVD_BOOT_TIMEOUT': value})
+
+    def test_gpu_mode_defaults_per_host_and_rejects_unknown_values(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(host_platform.gpu_mode(host_platform.MACOS), 'host')
+            self.assertEqual(host_platform.gpu_mode(host_platform.LINUX), 'swiftshader_indirect')
+            self.assertEqual(host_platform.gpu_mode(host_platform.LINUX, 'host'), 'host')
+        with patch.dict(os.environ, {'HYPEROS_AVD_GPU': 'guest'}):
+            self.assertEqual(host_platform.gpu_mode(host_platform.LINUX), 'guest')
+        with self.assertRaisesRegex(RuntimeError, 'GPU mode'):
+            host_platform.gpu_mode(host_platform.LINUX, 'metal')
+
+    def runtime_pair(self, root):
+        bundled, installer = root / 'bundle/runtime', root / 'installer'
+        for tree in (bundled, installer):
+            (tree / 'scripts').mkdir(parents=True)
+            (tree / 'modules/native-compat').mkdir(parents=True)
+            (tree / 'scripts/patch_audio.py').write_text('PATCH = 1\n')
+            (tree / 'modules/native-compat/service.sh').write_text('#!/system/bin/sh\n')
+            (tree / 'scripts/launch.py').write_text('# host layer\n')
+        (installer / host_platform.HOST_SUPPORT_MARKER).write_text('# host support\n')
+        (installer / 'scripts/launch.py').write_text('# linux-capable host layer\n')
+        return bundled, installer
+
+    def test_runtime_selection_keeps_release_firmware_logic_byte_identical(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bundled, installer = self.runtime_pair(Path(temporary))
+            self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.MACOS), bundled)
+            # Only host-layer files differ, so Linux runs the installer's identical tree.
+            self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.LINUX), installer)
+            (bundled / 'scripts/patch_audio.py').write_text('PATCH = 2\n')
+            with self.assertRaisesRegex(RuntimeError, 'patch_audio.py'):
+                host_platform.select_runtime(bundled, installer, host_platform.LINUX)
+            (bundled / 'scripts/patch_audio.py').write_text('PATCH = 1\n')
+            (installer / 'modules/native-compat/extra.sh').write_text('#!/system/bin/sh\n')
+            with self.assertRaisesRegex(RuntimeError, 'extra.sh'):
+                host_platform.select_runtime(bundled, installer, host_platform.LINUX)
+            # A release that already ships Linux host support always runs as is.
+            (bundled / host_platform.HOST_SUPPORT_MARKER).write_text('# host support\n')
+            self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.LINUX), bundled)
+
+    def test_runtime_selection_requires_a_linux_capable_installer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bundled, installer = self.runtime_pair(Path(temporary))
+            (installer / host_platform.HOST_SUPPORT_MARKER).unlink()
+            with self.assertRaisesRegex(RuntimeError, 'no Linux host support'):
+                host_platform.select_runtime(bundled, installer, host_platform.LINUX)
+
+    def test_copy_command_uses_each_filesystem_clone(self):
+        self.assertEqual(host_platform.copy_command(host_platform.MACOS, 'a', 'b')[:3], ['cp', '-c', '-p'])
+        self.assertIn('--reflink=auto', host_platform.copy_command(host_platform.LINUX, 'a', 'b'))
+
+
+class FakeSessionProcess:
+    def __init__(self, pid, exit_code=None):
+        self.pid = pid
+        self.returncode = exit_code
+
+    def poll(self):
+        return self.returncode
+
+
+class LinuxSessionLaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.state = self.root / 'state'
+        self.proc = self.root / 'proc'
+        self.workspace = self.root / 'instance'
+        self.avd = self.workspace / 'avd/Linux_Device.avd'
+        self.avd.mkdir(parents=True)
+        (self.avd / 'config.ini').write_text('hw.ramSize=6144\n')
+        (self.workspace / 'images').mkdir()
+        (self.workspace / 'logs').mkdir()
+        self.executable = self.root / 'sdk/emulator/emulator'
+        self.executable.parent.mkdir(parents=True)
+        self.executable.write_text('#!/bin/sh\nexit 0\n')
+        self.executable.chmod(0o755)
+        self.log = self.workspace / 'logs/emulator-current.log'
+        self.command = [str(self.executable), '-avd', 'Linux_Device', '-sysdir',
+                        str(self.workspace / 'images'), '-port', '5590', '-accel', 'off']
+        self.popen_calls = []
+        self.clock = iter(range(0, 1000))
+
+    def fake_proc(self, pid, start_time, command):
+        folder = self.proc / str(pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        fields = ['S'] + ['0'] * 18 + [str(start_time)] + ['0'] * 5
+        (folder / 'stat').write_text(f'{pid} (qemu (system)) ' + ' '.join(fields) + '\n')
+        (folder / 'cmdline').write_bytes(b'\0'.join(value.encode() for value in command) + b'\0')
+
+    def popen(self, pid, exit_code=None):
+        def run(command, **options):
+            self.popen_calls.append((command, options))
+            self.fake_proc(pid, 4242 + pid, command)
+            return FakeSessionProcess(pid, exit_code)
+        return run
+
+    def start(self, pid=7001, exit_code=None):
+        return host_launch_linux.start(self.state, self.workspace, 'Linux_Device', 5590, self.avd,
+                                       self.executable, self.command, {'PATH': '/usr/bin'}, self.log,
+                                       proc=self.proc, popen=self.popen(pid, exit_code),
+                                       clock=lambda: next(self.clock), sleep=lambda _: None)
+
+    def test_detached_session_records_owned_process_and_private_log(self):
+        result = self.start()
+        self.assertEqual(result.pid, 7001)
+        command, options = self.popen_calls[0]
+        self.assertEqual(command, self.command)
+        self.assertTrue(options['start_new_session'])
+        self.assertEqual(options['env'], {'PATH': '/usr/bin'})
+        self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+        record = json.loads(next(self.state.glob('*.session.json')).read_text())
+        self.assertEqual((record['pid'], record['start_time'], record['port']), (7001, 4242 + 7001, 5590))
+        self.assertEqual(record['avd'], str(self.avd))
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+
+    def test_running_owned_emulator_is_never_replaced(self):
+        self.start()
+        with self.assertRaisesRegex(RuntimeError, 'already running'):
+            self.start(pid=7002)
+        self.assertEqual(len(self.popen_calls), 1)
+
+    def test_exited_or_reused_pid_allows_a_new_session_and_archives_the_log(self):
+        self.start()
+        self.log.write_text('first boot\n')
+        # The PID was reused by an unrelated process with another start time.
+        self.fake_proc(7001, 1, ['/usr/bin/unrelated'])
+        self.start(pid=7003)
+        archived = [path for path in self.log.parent.glob('emulator-*.log') if path != self.log]
+        self.assertEqual([path.read_text() for path in archived], ['first boot\n'])
+        record = json.loads(next(self.state.glob('*.session.json')).read_text())
+        self.assertEqual(record['pid'], 7003)
+
+    def test_startup_exit_reports_the_log(self):
+        with self.assertRaisesRegex(RuntimeError, 'exited during startup'):
+            self.start(exit_code=1)
+
+    def test_foreign_workspace_record_is_preserved(self):
+        self.start()
+        path = next(self.state.glob('*.session.json'))
+        record = json.loads(path.read_text())
+        record['workspace'] = '/elsewhere'
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(RuntimeError, 'another workspace'):
+            self.start(pid=7004)
+
+    def test_host_launch_dispatches_linux_hosts_to_a_session(self):
+        config = {'sdk': str(self.root / 'sdk'), 'name': 'Linux_Device', 'port': 5590}
+        with patch.object(host_platform, 'current', return_value=host_platform.LINUX), \
+                patch.object(host_launch, 'job_directory', return_value=self.state), \
+                patch.object(host_launch, 'run_control') as control, \
+                patch('host_launch_linux.start', return_value='session') as session:
+            self.assertEqual(host_launch.start(self.workspace, config, self.command, {}, self.log), 'session')
+        control.assert_not_called()
+        self.assertEqual(session.call_args.args[:3], (self.state, self.workspace, 'Linux_Device'))
 
 
 if __name__ == '__main__':

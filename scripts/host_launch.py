@@ -1,4 +1,4 @@
-"""Start an owned Emulator in the macOS GUI launchd domain, outside its caller."""
+"""Start an owned Emulator outside its caller: a macOS GUI launchd job, or a Linux session."""
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import plistlib
 import pwd
 import re
@@ -169,8 +168,14 @@ def job_directory():
     info = home.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise RuntimeError('The current GUI user has no safely owned home directory.')
+    import host_platform
+    if host_platform.current() == host_platform.LINUX:
+        # XDG state directory; the 'launchd' leaf keeps sibling caches identical.
+        components = ('.local', 'state', 'HyperOS-AVD', 'launchd')
+    else:
+        components = ('Library', 'Application Support', 'HyperOS-AVD', 'launchd')
     directory = home
-    for component in ('Library', 'Application Support', 'HyperOS-AVD', 'launchd'):
+    for component in components:
         directory = directory / component
         owned_directory(directory, private=component in ('HyperOS-AVD', 'launchd'))
     return directory
@@ -744,11 +749,8 @@ def prepare_log(log, host_log, previous_host_log=None):
     log.symlink_to(host_log)
 
 
-def start(root, config, command, environment, log):
-    """Never kill a running/foreign job, restart on failure, or inherit the caller's coalition."""
-    if platform.system() != 'Darwin':
-        raise RuntimeError('Detached Emulator launch requires a macOS GUI session.')
-    selected = selected_environment(environment)
+def validate_request(root, config, command, log):
+    """Bind the command, AVD and log to this workspace before any host action."""
     root = Path(root).resolve()
     name, port = config.get('name'), config.get('port')
     if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', name)
@@ -770,8 +772,23 @@ def start(root, config, command, environment, log):
     log = Path(log)
     if log.parent != root / 'logs' or log.name != 'emulator-current.log':
         raise RuntimeError('Emulator log must belong to this workspace.')
+    return root, name, port, executable, avd, log
+
+
+def start(root, config, command, environment, log):
+    """Never kill a running/foreign job, restart on failure, or inherit the caller's coalition."""
+    import host_platform
+    try:
+        host = host_platform.current()
+    except RuntimeError as error:
+        raise RuntimeError('Detached Emulator launch requires a macOS GUI session or a Linux arm64 host.') from error
+    selected = selected_environment(environment)
+    root, name, port, executable, avd, log = validate_request(root, config, command, log)
     owned_directory(root / 'logs')
     directory = job_directory()
+    if host == host_platform.LINUX:
+        from host_launch_linux import start as start_session
+        return start_session(directory, root, name, port, avd, executable, command, selected, log)
     owned_directory(directory, private=True)
     digest = hashlib.sha256(str(avd).encode()).hexdigest()[:24]
     label = LABEL_PREFIX + digest

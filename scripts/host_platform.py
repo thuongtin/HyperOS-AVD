@@ -1,0 +1,217 @@
+"""Host platform detection and per-host Emulator policy.
+
+Release images are arm64-v8a guests and do not depend on the host OS. Only the
+host layer (SDK location, Emulator binaries, acceleration, GPU mode, process
+supervision and window hooks) differs between Apple Silicon macOS and Linux
+arm64 (aarch64).
+"""
+import filecmp
+import os
+from pathlib import Path
+import platform
+import shutil
+
+MACOS = 'macos-arm64'
+LINUX = 'linux-arm64'
+ARM64_MACHINES = frozenset({'arm64', 'aarch64'})
+QEMU_HOST_DIRECTORY = {MACOS: 'darwin-aarch64', LINUX: 'linux-aarch64'}
+# swiftshader_indirect renders GLES and Vulkan on the CPU, so it works on any
+# Linux host, including headless servers and VMs without a GPU.
+DEFAULT_GPU = {MACOS: 'host', LINUX: 'swiftshader_indirect'}
+GPU_MODES = frozenset({'auto', 'host', 'swiftshader_indirect', 'guest', 'angle_indirect'})
+KVM_DEVICE = '/dev/kvm'
+BOOT_TIMEOUT = 300
+TCG_BOOT_TIMEOUT = 4 * 3600
+TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
+               '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
+
+# Files whose behavior is host-specific. A release runtime that predates Linux
+# support may run on Linux through the installer's own copy of these files only
+# when every other runtime file is byte-identical (see select_runtime).
+HOST_SUPPORT_MARKER = 'scripts/host_platform.py'
+HOST_LAYER = frozenset({
+    'Install.command', 'install.sh', 'Install.sh', 'Start.sh',
+    'scripts/common.py', 'scripts/host_adb.py', 'scripts/host_color.py',
+    'scripts/host_launch.py', 'scripts/host_launch_linux.py', 'scripts/host_platform.py',
+    'scripts/launch.py', 'scripts/manage.py', 'scripts/package_installer.py',
+    'scripts/package_release.py',
+})
+RUNTIME_TREES = ('scripts', 'modules', 'config', 'native')
+
+
+def current(system=None, machine=None):
+    """Return the supported host identity or explain why this host is refused."""
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    if machine in ARM64_MACHINES:
+        if system == 'Darwin':
+            return MACOS
+        if system == 'Linux':
+            return LINUX
+    raise RuntimeError('HyperOS-AVD supports Apple Silicon macOS and Linux arm64 (aarch64) hosts only; '
+                       f'this host is {system} {machine}.')
+
+
+def private_umask():
+    """Never create group/other-writable state.
+
+    Ownership checks refuse group-writable directories. Many Linux
+    distributions default to umask 002, so keep any stricter user mask and
+    always clear group and other write permission.
+    """
+    previous = os.umask(0o022)
+    os.umask(previous | 0o022)
+    return previous | 0o022
+
+
+def default_sdk_paths(host, home=None):
+    """Android Studio's default SDK location on each host."""
+    home = Path.home() if home is None else Path(home)
+    if host == MACOS:
+        return [home / 'Library/Android/sdk']
+    return [home / 'Android/Sdk', home / 'Android/sdk']
+
+
+def sdk_hint(host):
+    if host == LINUX:
+        return ('Install a linux-aarch64 Android Emulator and an arm64 adb into one SDK '
+                '(see docs/linux-arm64.md), or set ANDROID_SDK_ROOT.')
+    return 'Install Android Studio Emulator and Platform-Tools, or set ANDROID_SDK_ROOT.'
+
+
+def install_hint(host, formula):
+    if host == LINUX:
+        return f'Install it with your package manager, for example: sudo apt install {formula}'
+    return f'Install it with: brew install {formula}'
+
+
+def tool_directories(host):
+    """System directories that may be absent from a non-root PATH."""
+    if host == LINUX:
+        return [Path('/usr/sbin'), Path('/sbin')]
+    return []
+
+
+def qemu_binary(sdk, host):
+    return Path(sdk) / 'emulator/qemu' / QEMU_HOST_DIRECTORY[host] / 'qemu-system-aarch64'
+
+
+def kvm_usable(device=KVM_DEVICE):
+    return os.path.exists(device) and os.access(device, os.R_OK | os.W_OK)
+
+
+def acceleration(host, kvm=None):
+    """Return Emulator acceleration options and an optional user warning."""
+    if host == MACOS:
+        return ['-accel', 'on'], None
+    if kvm is None:
+        kvm = kvm_usable()
+    if kvm:
+        return ['-accel', 'on'], None
+    return ['-accel', 'off'], TCG_WARNING
+
+
+def boot_timeout(acceleration_options, environment=None):
+    """Seconds to wait for ADB and boot; software emulation needs far longer."""
+    environment = os.environ if environment is None else environment
+    value = environment.get('HYPEROS_AVD_BOOT_TIMEOUT')
+    if value:
+        if not value.isdigit() or not 60 <= int(value) <= 86400:
+            raise RuntimeError('HYPEROS_AVD_BOOT_TIMEOUT must be 60-86400 seconds.')
+        return int(value)
+    return TCG_BOOT_TIMEOUT if list(acceleration_options) == ['-accel', 'off'] else BOOT_TIMEOUT
+
+
+def gpu_mode(host, requested=None):
+    """Honor an explicit GPU choice; otherwise use the host's safe default."""
+    value = requested or os.environ.get('HYPEROS_AVD_GPU') or DEFAULT_GPU[host]
+    if value not in GPU_MODES:
+        raise RuntimeError('Unsupported Emulator GPU mode: ' + value + '. Use one of: '
+                           + ', '.join(sorted(GPU_MODES)) + '.')
+    return value
+
+
+def host_hooks_supported(host):
+    """The sRGB, trackpad and rear-display window hooks are macOS dylibs."""
+    return host == MACOS
+
+
+def copy_command(host, source, target):
+    """Copy-on-write clone command for the host filesystem, with plain-copy fallback by caller."""
+    if host == MACOS:
+        return ['cp', '-c', '-p', str(source), str(target)]
+    return ['cp', '--reflink=auto', '--preserve=mode,timestamps', str(source), str(target)]
+
+
+def supports_host(runtime):
+    return (Path(runtime) / HOST_SUPPORT_MARKER).is_file()
+
+
+def _runtime_files(root):
+    root = Path(root)
+    found = set()
+    for name in ('Install.command', 'Install.sh', 'install.sh'):
+        if (root / name).is_file():
+            found.add(name)
+    for tree in RUNTIME_TREES:
+        base = root / tree
+        if base.is_dir():
+            for path in base.rglob('*'):
+                if '__pycache__' in path.parts:
+                    continue
+                if path.is_file() or path.is_symlink():
+                    found.add(path.relative_to(root).as_posix())
+    return found
+
+
+def guest_differences(runtime, installer):
+    """List non-host runtime files that differ between a release and this installer."""
+    runtime, installer = Path(runtime), Path(installer)
+    bundled, own = _runtime_files(runtime), _runtime_files(installer)
+    differences = []
+    for name in sorted(bundled | own):
+        if name in HOST_LAYER:
+            continue
+        left, right = runtime / name, installer / name
+        if (name not in bundled or name not in own or left.is_symlink() or right.is_symlink()
+                or not filecmp.cmp(left, right, shallow=False)):
+            differences.append(name)
+    return differences
+
+
+def select_runtime(runtime, installer, host=None):
+    """Choose the runtime tree that can drive this host.
+
+    macOS always uses the release's own verified runtime. On Linux a release
+    runtime that already contains host support is used as is. An older release
+    runtime runs through the installer's tree only when every guest-side file
+    (patches, modules, catalogs, configs) is byte-identical, so the firmware
+    logic stays exactly the one that shipped with the release.
+    """
+    host = current() if host is None else host
+    runtime = Path(runtime)
+    if host == MACOS or supports_host(runtime):
+        return runtime
+    installer = Path(installer)
+    if runtime.resolve() == installer.resolve():
+        return runtime
+    if not supports_host(installer):
+        raise RuntimeError('This installer has no Linux host support.')
+    differences = guest_differences(runtime, installer)
+    if differences:
+        raise RuntimeError('This release runtime predates Linux support and its firmware logic differs '
+                           'from this installer (' + ', '.join(differences[:5])
+                           + (', ...' if len(differences) > 5 else '')
+                           + '). Use a release or installer built for the same firmware revision.')
+    return installer
+
+
+def which(name, host):
+    found = shutil.which(name)
+    if found:
+        return found
+    for directory in tool_directories(host):
+        path = directory / name
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
