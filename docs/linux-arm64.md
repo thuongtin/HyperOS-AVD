@@ -71,7 +71,7 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 
 软件模拟下首次开机远慢于真机，会先后触发两道看门狗：HyperOS 的开机监控（BootMonitor，开机约 20 分钟未完成就重启系统）和 Android 框架的 Watchdog（PackageManager 首次扫描阻塞主线程时结束 `system_server`）。安装或升级后的开机还会先校验全部应用（开机 dexopt），软件模拟下需要数小时。启动脚本仅在软件模拟时做以下处理，有 KVM 的主机和 macOS 不受影响：
 
-- 拿到 KernelSU root 后，在开机完成前暂停 `hypsys_system` 服务（BootMonitor 所在的进程），开机完成后立即恢复。
+- 拿到 KernelSU root 后，在开机完成前暂停 `hypsys_system` 服务（BootMonitor 所在的进程）。客户机内会同时安排在开机完成后自动恢复该服务，即使中途关闭启动脚本也不受影响。
 - 用 `resetprop` 把 `ro.hw_timeout_multiplier` 设为 30，按 Android 为慢速设备预留的方式放宽 Watchdog 和 ANR 超时。
 - 临时关闭 RescueParty（`persist.sys.disable_rescue`），避免慢速开机中 `system_server` 多次重启后提示清除数据。
 - 跳过开机 dexopt（`pm.dexopt.boot-after-ota=skip`），应用改由系统空闲时的后台 dexopt 编译。
