@@ -39,7 +39,7 @@ TCG_BOOT_MONITOR_SERVICE = 'hypsys_system'
 # system_server must never escalate RescueParty to a userdata wipe prompt; the
 # runtime value is not written to persistent storage.
 TCG_BOOT_PROPERTIES = (
-    ('ro.hw_timeout_multiplier', '10'),
+    ('ro.hw_timeout_multiplier', '30'),
     ('pm.dexopt.boot-after-ota', 'skip'),
     ('pm.dexopt.boot-after-mainline-update', 'skip'),
     ('persist.sys.disable_rescue', 'true'),

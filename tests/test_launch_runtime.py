@@ -32,7 +32,7 @@ from userdata_resize import OfflineBackupRequiredError, OpaqueFilesystemError
 STATE_QUERY = ('getprop init.svc.hypsys_system; getprop sys.boot_completed; getprop ro.hw_timeout_multiplier; '
                'getprop pm.dexopt.boot-after-ota; getprop pm.dexopt.boot-after-mainline-update; '
                'getprop persist.sys.disable_rescue')
-TUNE_COMMANDS = ['/data/adb/ksu/bin/resetprop -n ro.hw_timeout_multiplier 10',
+TUNE_COMMANDS = ['/data/adb/ksu/bin/resetprop -n ro.hw_timeout_multiplier 30',
                  '/data/adb/ksu/bin/resetprop -n pm.dexopt.boot-after-ota skip',
                  '/data/adb/ksu/bin/resetprop -n pm.dexopt.boot-after-mainline-update skip',
                  '/data/adb/ksu/bin/resetprop -n persist.sys.disable_rescue true']
@@ -65,11 +65,11 @@ class LaunchBootMigrationTests(unittest.TestCase):
                 monitor.update(state='running', multiplier='')  # a new boot resets both
                 return Mock(returncode=255, stdout='', stderr='device offline')
             if command == STATE_QUERY:
-                tuned = '10\nskip\nskip\ntrue' if monitor['multiplier'] else '\nverify\nverify\n'
+                tuned = '30\nskip\nskip\ntrue' if monitor['multiplier'] else '\nverify\nverify\n'
                 return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{tuned}\n", stderr='')
             if command == "su -W -c '" + '; '.join(TUNE_COMMANDS) + "; stop hypsys_system'":
                 order.append('hold')
-                monitor.update(state='stopped', multiplier='10')
+                monitor.update(state='stopped', multiplier='30')
                 return Mock(returncode=0, stdout='', stderr='')
             if command == "su -W -c 'start hypsys_system'":
                 order.append('release')
@@ -160,7 +160,7 @@ class LaunchBootMigrationTests(unittest.TestCase):
 
     def test_boot_monitor_is_paused_only_while_it_can_still_reboot(self):
         config = {'port': 5590}
-        tuned, untuned = '10\nskip\nskip\ntrue\n', '\nverify\nverify\n\n'
+        tuned, untuned = '30\nskip\nskip\ntrue\n', '\nverify\nverify\n\n'
         for state, held, root_calls in (('running\n\n' + untuned, True, 1), ('stopped\n\n' + tuned, False, 0),
                                         ('running\n1\n' + untuned, False, 0), ('\n\n' + tuned, False, 0),
                                         ('stopped\n\n' + untuned, False, 1), ('running\n\n' + tuned, True, 1)):
