@@ -1,6 +1,6 @@
 # HyperOS-AVD
 
-在 Apple Silicon Mac 的 Android Studio ARM64 模拟器中运行小米 HyperOS，支持 **ADB、KernelSU root、GPU 加速和全局 SELinux Enforcing**。
+在 Apple Silicon Mac 的 Android Studio ARM64 模拟器中运行小米 HyperOS，支持 **ADB、KernelSU root、GPU 加速和全局 SELinux Enforcing**。也可以在 Linux arm64（aarch64）主机上运行，详见 [Linux arm64 指南](docs/linux-arm64.md)。
 
 **手机与平板 OS4 均由小米官方 OTA 原包移植**，保留原厂系统应用、桌面、首次开机引导及 Flutter 玻璃界面；OS3 使用 MysticGSI，适合体验基础功能。
 
@@ -70,7 +70,7 @@ Pad 采用独立的 `pad-v*` 版本号，手机与 OS3 沿用 `v*` 版本号。�
 ## 安装与升级
 
 ### 前置要求
-- **系统与硬件**：Apple Silicon Mac（M 系列芯片）、Python 3
+- **系统与硬件**：Apple Silicon Mac（M 系列芯片）、Python 3。Linux arm64 主机请参阅 [Linux arm64 指南](docs/linux-arm64.md)
 - **开发工具**：Android Studio SDK 的 Emulator 与 Platform-Tools
 - **磁盘工具**：新建或扩容用户分区需执行 `brew install e2fsprogs`
 - **磁盘空间**：建议预留 60 GiB 以上可用空间（用于解压镜像与数据备份）。直接使用预构建镜像时，无需安装 NDK 或下载手机官方 OTA。
