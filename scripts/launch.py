@@ -15,6 +15,8 @@ import host_platform
 from setup import configure
 
 VULKAN_BASE_FEATURES = 'VulkanBatchedDescriptorSetUpdate'
+# Seconds between software-emulation boot guard checks while waiting for boot.
+GUARD_INTERVAL = 60
 
 
 def is_os4():
@@ -254,6 +256,7 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
                 raise
             print('The guest restarted during setup; continuing on the next boot.', flush=True)
     deadline = time.monotonic() + wait
+    next_guard = time.monotonic() + GUARD_INTERVAL
     while time.monotonic() < deadline:
         try:
             completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
@@ -262,9 +265,11 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
                 break
         except subprocess.TimeoutExpired:
             pass
-        if software_emulation:
-            # A restarted guest starts the service again; pause it on every boot.
+        if software_emulation and time.monotonic() >= next_guard:
+            # A restarted guest starts the service again; pause it on every
+            # boot, without adding a root shell to every slow poll.
             held = guard_slow_boot(config) or held
+            next_guard = time.monotonic() + GUARD_INTERVAL
         time.sleep(3)
     else:
         raise RuntimeError(f'Boot did not finish within {wait // 60} minutes. '
