@@ -57,7 +57,19 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 
 - Linux 默认使用 `swiftshader_indirect`，由 CPU 完成 OpenGL ES 与 Vulkan 渲染，适用于没有 GPU 的服务器和虚拟机。
 - 主机有可用的 GPU 驱动时，可以改用 `host` 模式：`HYPEROS_AVD_GPU=host ./Start.sh`，或直接运行 `launch.py --gpu host`。
-- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会把开机等待时间延长到 4 小时；如需调整，可设置 `HYPEROS_AVD_BOOT_TIMEOUT`（单位为秒）。
+- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会改用模拟 CPU（`-cpu max`）与 GICv3，把开机等待时间延长到 4 小时，并把单条 adb 命令的超时放大 10 倍。可通过 `HYPEROS_AVD_BOOT_TIMEOUT`（秒）和 `HYPEROS_AVD_TIMEOUT_SCALE`（1–100）调整。
+- 手机 OS4 默认使用 Vulkan 渲染界面，Emulator 需要在宿主机上提供 Vulkan。部分社区构建没有附带 SwiftShader 的 Vulkan 库，日志中会出现 `Failed to initialize global Vulkan emulation`，此时系统界面全部由客户机 CPU 绘制，开机会慢很多。可以安装 Mesa 的 CPU Vulkan 驱动（lavapipe），再让 SDK 使用系统的 Vulkan loader：
+  ```sh
+  sudo apt install mesa-vulkan-drivers
+  mkdir -p ~/Android/Sdk/emulator/lib64/vulkan
+  ln -s /usr/lib/aarch64-linux-gnu/libvulkan.so.1 ~/Android/Sdk/emulator/lib64/vulkan/libvulkan.so
+  cp /usr/share/vulkan/icd.d/lvp_icd.json ~/Android/Sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json
+  ```
+  之后日志会显示 `Selecting Vulkan device: llvmpipe`。
+
+### 没有 KVM 时的已知限制
+
+HyperOS 内置的开机监控（BootMonitor）会在开机约 20 分钟仍未完成时重启系统。在 4 核 Ampere 云服务器上用软件模拟实测，内核约 1 分钟启动，adb 在 12–17 分钟上线，`system_server` 可以运行，SELinux 保持 Enforcing，但在开机监控的时限内无法完成首次开机，系统会反复重启。因此没有 KVM 的主机目前只适合验证安装流程和排查问题，日常使用请在提供 `/dev/kvm` 的主机上运行。
 
 ## 与 macOS 的差异
 
