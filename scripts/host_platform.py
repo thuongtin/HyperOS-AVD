@@ -25,6 +25,15 @@ BOOT_TIMEOUT = 300
 TCG_QEMU_OPTIONS = ('-qemu', '-cpu', 'max', '-machine', 'gic-version=3')
 TCG_BOOT_TIMEOUT = 4 * 3600
 TCG_TIMEOUT_SCALE = 10
+# HyperOS BootMonitor runs inside the hypsys_system service and reboots a guest
+# whose boot is still running after about 20 minutes, which software emulation
+# cannot meet. Its own switches live under /cache, which SELinux keeps it from
+# reading on the emulator, so TCG launches pause the service until boot completes.
+TCG_BOOT_MONITOR_SERVICE = 'hypsys_system'
+# The framework watchdog kills system_server when PackageManager's first scan
+# blocks its main thread for minutes under TCG; Android scales its watchdog and
+# ANR timeouts by this multiplier (normally set by slow virtual devices).
+TCG_TIMEOUT_MULTIPLIER_PROPERTY = ('ro.hw_timeout_multiplier', '10')
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
 
@@ -114,6 +123,11 @@ def acceleration(host, kvm=None):
     return ['-accel', 'off'], TCG_WARNING
 
 
+def software_emulation(acceleration_options):
+    """True when the Emulator runs on TCG instead of a hypervisor."""
+    return list(acceleration_options) == ['-accel', 'off']
+
+
 def qemu_options(acceleration_options):
     """QEMU arguments that must close the Emulator command line.
 
@@ -122,7 +136,7 @@ def qemu_options(acceleration_options):
     and GICv3 instead. Everything after '-qemu' goes to QEMU, so callers append
     this list last.
     """
-    if list(acceleration_options) == ['-accel', 'off']:
+    if software_emulation(acceleration_options):
         return list(TCG_QEMU_OPTIONS)
     return []
 
@@ -141,7 +155,7 @@ def software_timeout_scale(acceleration_options, environment=None):
     environment = os.environ if environment is None else environment
     if 'HYPEROS_AVD_TIMEOUT_SCALE' in environment:
         return timeout_scale(environment)
-    return TCG_TIMEOUT_SCALE if list(acceleration_options) == ['-accel', 'off'] else 1
+    return TCG_TIMEOUT_SCALE if software_emulation(acceleration_options) else 1
 
 
 def boot_timeout(acceleration_options, environment=None):
@@ -152,7 +166,7 @@ def boot_timeout(acceleration_options, environment=None):
         if not value.isdigit() or not 60 <= int(value) <= 86400:
             raise RuntimeError('HYPEROS_AVD_BOOT_TIMEOUT must be 60-86400 seconds.')
         return int(value)
-    return TCG_BOOT_TIMEOUT if list(acceleration_options) == ['-accel', 'off'] else BOOT_TIMEOUT
+    return TCG_BOOT_TIMEOUT if software_emulation(acceleration_options) else BOOT_TIMEOUT
 
 
 def gpu_mode(host, requested=None):

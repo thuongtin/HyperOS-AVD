@@ -1003,9 +1003,10 @@ class DiagnosticCommandTests(unittest.TestCase):
                 self.assertEqual(command[command.index('-memory') + 1], '6144')
                 self.assertEqual(arguments[3], {'HYPEROS_AVD_SRGB': '1'})
                 initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True,
-                                                   wait=host_platform.BOOT_TIMEOUT)
+                                                   wait=host_platform.BOOT_TIMEOUT, software_emulation=False)
                 self.assertEqual(command[command.index('-accel') + 1], 'on')
                 self.assertEqual(command[command.index('-gpu') + 1], 'host')
+                self.assertNotIn('-no-boot-anim', command)
 
     def test_linux_without_kvm_uses_software_emulation_and_no_macos_hooks(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1035,6 +1036,7 @@ class DiagnosticCommandTests(unittest.TestCase):
                     launch.main()
                 command = start.call_args.args[2]
                 self.assertEqual(command[command.index('-accel') + 1], accel)
+                self.assertEqual('-no-boot-anim' in command, not kvm)
                 if kvm:
                     self.assertNotIn('-qemu', command)
                 else:
@@ -1044,7 +1046,9 @@ class DiagnosticCommandTests(unittest.TestCase):
                 environment.assert_called_once_with(
                     root, config['name'], enabled=False, multi_display=False, trackpad=False,
                     emulator=(root / 'sdk/emulator/qemu/linux-aarch64/qemu-system-aarch64').resolve())
-                initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True, wait=wait)
+                # Only software emulation relaxes the firmware BootMonitor.
+                initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True, wait=wait,
+                                                   software_emulation=not kvm)
 
     def test_multi_display_discovery_uses_owned_gui_launch_without_guest_profile_gates(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1194,6 +1198,8 @@ class HostPlatformTests(unittest.TestCase):
         self.assertIn('/dev/kvm', warning)
         with tempfile.TemporaryDirectory() as temporary:
             self.assertFalse(host_platform.kvm_usable(str(Path(temporary) / 'kvm')))
+        self.assertTrue(host_platform.software_emulation(['-accel', 'off']))
+        self.assertFalse(host_platform.software_emulation(['-accel', 'on']))
         self.assertEqual(host_platform.qemu_options(['-accel', 'on']), [])
         self.assertEqual(host_platform.qemu_options(['-accel', 'off'])[0], '-qemu')
         self.assertEqual(host_platform.boot_timeout(['-accel', 'on'], {}), host_platform.BOOT_TIMEOUT)

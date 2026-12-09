@@ -31,16 +31,40 @@ from userdata_resize import OfflineBackupRequiredError, OpaqueFilesystemError
 
 class LaunchBootMigrationTests(unittest.TestCase):
 
-    def initialize(self, supported=True, failure=None, slow_polls=0):
+    def initialize(self, supported=True, failure=None, slow_polls=0, software_emulation=False,
+                   setup_failures=0, uptimes=()):
         order = []
         config = {'name': 'Any_Renamed_AVD', 'port': 5590}
         slow = [slow_polls]
+        monitor = {'state': 'running', 'multiplier': ''}
+        failures = [setup_failures]
+        clock = iter(uptimes)
 
         def adb(_config, *arguments, **_kwargs):
             command = arguments[-1]
             if command == 'getprop sys.boot_completed' and slow[0]:
                 slow[0] -= 1
                 raise subprocess.TimeoutExpired(['adb'], 15)
+            if command == 'cat /proc/uptime':
+                value = next(clock, 600.0)
+                if value is None:
+                    return Mock(returncode=1, stdout='', stderr='device offline')
+                return Mock(returncode=0, stdout=f'{value} 1.0\n', stderr='')
+            if 'feature set selinux_hide' in command and failures[0]:
+                failures[0] -= 1
+                order.append('setup-interrupted')
+                monitor.update(state='running', multiplier='')  # a new boot resets both
+                return Mock(returncode=255, stdout='', stderr='device offline')
+            if command == 'getprop init.svc.hypsys_system; getprop sys.boot_completed; getprop ro.hw_timeout_multiplier':
+                return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{monitor['multiplier']}\n", stderr='')
+            if command == "su -W -c '/data/adb/ksu/bin/resetprop ro.hw_timeout_multiplier 10; stop hypsys_system'":
+                order.append('hold')
+                monitor.update(state='stopped', multiplier='10')
+                return Mock(returncode=0, stdout='', stderr='')
+            if command == "su -W -c 'start hypsys_system'":
+                order.append('release')
+                monitor['state'] = 'running'
+                return Mock(returncode=0, stdout='', stderr='')
             if command == 'id':
                 output = 'uid=2000(shell)'
             elif command == "su -W -c 'id'":
@@ -72,7 +96,7 @@ class LaunchBootMigrationTests(unittest.TestCase):
             order.append('lifecycle')
             return {'migrated': False}
         with tempfile.TemporaryDirectory() as temporary, patch.object(launch, 'ROOT', Path(temporary)), patch.object(launch, 'is_os4', return_value=supported), patch.object(launch, 'adb', side_effect=adb) as transport, patch.object(os4_defaults, 'apply_sensor_defaults'), patch.object(boot, 'migrate_kernel_helper', side_effect=kernel), patch.object(boot, 'migrate_uninstall_hook', side_effect=uninstall), patch.object(boot, 'migrate_lifecycle_hooks', side_effect=lifecycle), patch.object(native, 'install', side_effect=standard), patch('core_context.load', return_value={}), patch('apply_app_compat.install_prebuilt', return_value={'installed': True}), patch('sys.stdout', new_callable=io.StringIO) as output:
-            launch.initialize(config)
+            launch.initialize(config, software_emulation=software_emulation)
             record = json.loads((Path(temporary) / 'local/last-boot.json').read_text())
         return (order, output.getvalue(), transport.call_args_list, record)
 
@@ -95,6 +119,51 @@ class LaunchBootMigrationTests(unittest.TestCase):
             order, output, _, _ = self.initialize(slow_polls=2)
         self.assertEqual(order, ['kernel', 'uninstall', 'lifecycle', 'native'])
         self.assertIn('HyperOS is ready', output)
+
+    def test_software_emulation_pauses_boot_monitor_until_boot_completes(self):
+        order, output, calls, _ = self.initialize(software_emulation=True)
+        # Paused once before setup, restarted right after sys.boot_completed.
+        self.assertEqual(order, ['hold', 'release', 'kernel', 'uninstall', 'lifecycle', 'native'])
+        self.assertIn('HyperOS BootMonitor paused', output)
+        self.assertIn('restarted after boot', output)
+        self.assertEqual(sum("stop hypsys_system" in str(call) for call in calls), 1)
+
+    def test_software_emulation_resumes_setup_after_a_firmware_reboot(self):
+        with patch.object(launch.time, 'sleep'):
+            order, output, _, _ = self.initialize(software_emulation=True, setup_failures=1,
+                                                  uptimes=(900.0, None, 300.0))
+        self.assertEqual(order[:3], ['hold', 'setup-interrupted', 'hold'])
+        self.assertEqual(order[-5:], ['release', 'kernel', 'uninstall', 'lifecycle', 'native'])
+        self.assertIn('restarted during setup', output)
+        self.assertIn('HyperOS is ready', output)
+
+    def test_setup_failure_without_reboot_stays_fatal(self):
+        with self.assertRaisesRegex(RuntimeError, 'validation failed'):
+            self.initialize(software_emulation=True, setup_failures=1, uptimes=(900.0, 960.0))
+        with self.assertRaisesRegex(RuntimeError, 'validation failed'):
+            self.initialize(setup_failures=1)
+
+    def test_hardware_acceleration_leaves_boot_monitor_untouched(self):
+        order, _, calls, _ = self.initialize()
+        self.assertNotIn('hold', order)
+        self.assertFalse(any('hypsys_system' in str(call) for call in calls))
+
+    def test_boot_monitor_is_paused_only_while_it_can_still_reboot(self):
+        config = {'port': 5590}
+        for state, held in (('running\n\n\n', True), ('stopped\n\n10\n', False), ('running\n1\n\n', False),
+                            ('\n\n10\n', False), ('stopped\n\n\n', False)):
+            replies = iter([Mock(returncode=0, stdout=state, stderr=''), Mock(returncode=0, stdout='', stderr='')])
+            with self.subTest(state=state), patch('sys.stdout', new_callable=io.StringIO), \
+                    patch.object(launch, 'adb', side_effect=lambda *a, **k: next(replies)) as transport:
+                self.assertEqual(launch.guard_slow_boot(config), held)
+            # Only a running boot without the multiplier or with the monitor gets a root command.
+            self.assertEqual(transport.call_count, 2 if state in ('running\n\n\n', 'stopped\n\n\n') else 1)
+        replies = iter([Mock(returncode=0, stdout='running\n\n\n', stderr=''),
+                        Mock(returncode=1, stdout='', stderr='su: not found')])
+        with patch.object(launch, 'adb', side_effect=lambda *a, **k: next(replies)):
+            self.assertFalse(launch.guard_slow_boot(config))
+        with patch.object(launch, 'adb', side_effect=subprocess.TimeoutExpired(['adb'], 15)):
+            self.assertFalse(launch.guard_slow_boot(config))
 
     def test_other_os_does_not_invoke_os4_migrations(self):
         order, _, _, _ = self.initialize(supported=False)

@@ -145,20 +145,72 @@ def optional_patch(outcomes, feature, install, *arguments, **options):
     return result
 
 
-def initialize(config, bypass_oobe=False, rotate_window=True, wait=300):
-    deadline = time.monotonic() + wait
+def guard_slow_boot(config):
+    """Under software emulation only: let a slow boot finish instead of restarting.
+
+    With root available and boot still running, pause HyperOS BootMonitor and
+    scale Android's framework watchdog/ANR timeouts for this boot. Neither
+    change is persisted. Returns True when this call paused the service.
+    """
+    service = host_platform.TCG_BOOT_MONITOR_SERVICE
+    name, value = host_platform.TCG_TIMEOUT_MULTIPLIER_PROPERTY
+    try:
+        state = adb(config, 'shell', f'getprop init.svc.{service}; getprop sys.boot_completed; getprop {name}',
+                    capture_output=True, text=True, timeout=15)
+        lines = state.stdout.splitlines() if state.returncode == 0 else []
+        if len(lines) < 3 or lines[1].strip() == '1':
+            return False
+        pause = lines[0].strip() == 'running'
+        commands = ([f'/data/adb/ksu/bin/resetprop {name} {value}'] if lines[2].strip() != value else []) \
+            + ([f'stop {service}'] if pause else [])
+        if not commands:
+            return False
+        result = adb(config, 'shell', 'su -W -c ' + shlex.quote('; '.join(commands)),
+                     capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False
+    if result.returncode:
+        return False
+    print('Software emulation: relaxed boot watchdogs until boot completes'
+          + (' (HyperOS BootMonitor paused).' if pause else '.'), flush=True)
+    return pause
+
+
+def release_boot_monitor(config):
+    """Restart the paused service once sys.boot_completed is set."""
+    service = host_platform.TCG_BOOT_MONITOR_SERVICE
+    adb(config, 'shell', 'su -W -c ' + shlex.quote(f'start {service}'), check=True, timeout=30)
+    print('Software emulation: HyperOS BootMonitor restarted after boot.', flush=True)
+
+
+def wait_for_adb(config, deadline, wait):
     while time.monotonic() < deadline:
         try:
             result = adb(config, 'shell', 'id', capture_output=True,
                          text=True, timeout=10)
             if result.returncode == 0 and 'uid=' in result.stdout:
-                break
+                return
         except subprocess.TimeoutExpired:
             pass
         time.sleep(3)
-    else:
-        raise RuntimeError(f'ADB did not become ready within {wait // 60} minutes. '
-                           'Inspect logs/emulator-current.log.')
+    raise RuntimeError(f'ADB did not become ready within {wait // 60} minutes. '
+                       'Inspect logs/emulator-current.log.')
+
+
+def guest_uptime(config):
+    """Seconds since the guest kernel started, or None while it is unreachable."""
+    try:
+        result = adb(config, 'shell', 'cat /proc/uptime', capture_output=True, text=True, timeout=15)
+        return float(result.stdout.split()[0]) if result.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
+def prepare_root(config, software_emulation=False):
+    held = False
+    if software_emulation:
+        # Root from an earlier boot is enough; pause it before any slower setup step.
+        held = guard_slow_boot(config)
     if is_os4():
         from os4_defaults import apply_sensor_defaults
         apply_sensor_defaults(config)
@@ -176,6 +228,28 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300):
                  capture_output=True, text=True, timeout=20)
     if 'uid=0(' not in result.stdout or 'Enforcing' not in result.stdout or result.returncode:
         raise RuntimeError('KernelSU root/enforcing validation failed: ' + result.stdout + result.stderr)
+    if software_emulation and not held:
+        held = guard_slow_boot(config)
+    return manager_apk, result, held
+
+
+def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software_emulation=False):
+    deadline = time.monotonic() + wait
+    while True:
+        wait_for_adb(config, deadline, wait)
+        started = guest_uptime(config) if software_emulation else None
+        try:
+            manager_apk, result, held = prepare_root(config, software_emulation)
+            break
+        except (RuntimeError, subprocess.SubprocessError):
+            # A software-emulated first boot can still be restarted by the
+            # firmware before setup finishes. Retry on the next boot only when
+            # the guest really restarted; any other failure stays fatal.
+            now = guest_uptime(config) if software_emulation else None
+            if (not software_emulation or started is None or time.monotonic() >= deadline
+                    or (now is not None and now >= started)):
+                raise
+            print('The guest restarted during setup; continuing on the next boot.', flush=True)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         try:
@@ -185,10 +259,15 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300):
                 break
         except subprocess.TimeoutExpired:
             pass
+        if software_emulation:
+            # A restarted guest starts the service again; pause it on every boot.
+            held = guard_slow_boot(config) or held
         time.sleep(3)
     else:
         raise RuntimeError(f'Boot did not finish within {wait // 60} minutes. '
                            'Inspect logs/emulator-current.log.')
+    if held:
+        release_boot_monitor(config)
     if is_os4():
         from apply_kernelsu_update import install as update_ksu
         current_ksu = update_ksu(config, ROOT)
@@ -296,6 +375,9 @@ def main():
         command += runtime_options(image_build)
     if args.headless:
         command += ['-no-window']
+    if host_platform.software_emulation(acceleration):
+        # The boot animation alone costs the guest CPU minutes under TCG.
+        command += ['-no-boot-anim']
     command += host_platform.qemu_options(acceleration)
     from host_color import environment
     hooks = host_platform.host_hooks_supported(host)
@@ -309,7 +391,8 @@ def main():
     print(f"Starting {config['name']} (PID {process.pid}, {process.service}). Log: {log}", flush=True)
     # The emulator stays running if setup fails; evidence and userdata are retained.
     initialize(config, bypass_oobe=args.skip_oobe, rotate_window=not args.headless,
-               wait=host_platform.boot_timeout(acceleration))
+               wait=host_platform.boot_timeout(acceleration),
+               software_emulation=host_platform.software_emulation(acceleration))
 
 
 if __name__ == '__main__':
