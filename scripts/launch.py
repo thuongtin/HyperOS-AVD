@@ -167,7 +167,8 @@ def guard_slow_boot(config):
         pause = lines[0].strip() == 'running'
         commands = [f'/data/adb/ksu/bin/resetprop -n {name} {value}'
                     for (name, value), current in zip(properties, lines[2:]) if current.strip() != value]
-        commands += [f'stop {service}'] if pause else []
+        # The guest restores the service itself after boot, even without this launcher.
+        commands += [f'stop {service}', host_platform.boot_monitor_restore(service)] if pause else []
         if not commands:
             return False
         result = adb(config, 'shell', 'su -W -c ' + shlex.quote('; '.join(commands)),
@@ -182,7 +183,11 @@ def guard_slow_boot(config):
 
 
 def release_boot_monitor(config):
-    """Restart the paused service once sys.boot_completed is set."""
+    """Restart the paused service right after sys.boot_completed.
+
+    The guest-side restore scheduled by guard_slow_boot does the same on its
+    own; starting a running service is a no-op.
+    """
     service = host_platform.TCG_BOOT_MONITOR_SERVICE
     adb(config, 'shell', 'su -W -c ' + shlex.quote(f'start {service}'), check=True, timeout=30)
     print('Software emulation: HyperOS BootMonitor restarted after boot.', flush=True)

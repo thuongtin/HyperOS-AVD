@@ -133,6 +133,20 @@ def acceleration(host, kvm=None):
     return ['-accel', 'off'], TCG_WARNING
 
 
+def boot_monitor_restore(service=None, limit=None):
+    """Guest shell command that restarts the paused service once boot completes.
+
+    It runs detached inside the guest, so the service comes back even when the
+    launcher is cancelled or times out, and it gives up after the TCG boot wait.
+    """
+    import shlex
+    service = TCG_BOOT_MONITOR_SERVICE if service is None else service
+    polls = (TCG_BOOT_TIMEOUT if limit is None else limit) // 10
+    loop = (f'i=0; while [ "$(getprop sys.boot_completed)" != 1 ] && [ $i -lt {polls} ]; '
+            f'do sleep 10; i=$((i+1)); done; start {service}')
+    return f'setsid sh -c {shlex.quote(loop)} </dev/null >/dev/null 2>&1 &'
+
+
 def software_emulation(acceleration_options):
     """True when the Emulator runs on TCG instead of a hypervisor."""
     return list(acceleration_options) == ['-accel', 'off']

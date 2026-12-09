@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ sys.path.insert(0, str(REPO / 'scripts'))
 
 import apply_boot_service_fix as boot
 import apply_native_compat as native
+import host_platform
 import launch
 import os4_defaults
 from patch_outcome import UnsupportedPatch
@@ -36,6 +38,7 @@ TUNE_COMMANDS = ['/data/adb/ksu/bin/resetprop -n ro.hw_timeout_multiplier 30',
                  '/data/adb/ksu/bin/resetprop -n pm.dexopt.boot-after-ota skip',
                  '/data/adb/ksu/bin/resetprop -n pm.dexopt.boot-after-mainline-update skip',
                  '/data/adb/ksu/bin/resetprop -n persist.sys.disable_rescue true']
+PAUSE_COMMANDS = ['stop hypsys_system', host_platform.boot_monitor_restore()]
 
 
 class LaunchBootMigrationTests(unittest.TestCase):
@@ -67,7 +70,7 @@ class LaunchBootMigrationTests(unittest.TestCase):
             if command == STATE_QUERY:
                 tuned = '30\nskip\nskip\ntrue' if monitor['multiplier'] else '\nverify\nverify\n'
                 return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{tuned}\n", stderr='')
-            if command == "su -W -c '" + '; '.join(TUNE_COMMANDS) + "; stop hypsys_system'":
+            if command == 'su -W -c ' + shlex.quote('; '.join(TUNE_COMMANDS + PAUSE_COMMANDS)):
                 order.append('hold')
                 monitor.update(state='stopped', multiplier='30')
                 return Mock(returncode=0, stdout='', stderr='')
@@ -152,6 +155,24 @@ class LaunchBootMigrationTests(unittest.TestCase):
             self.initialize(software_emulation=True, setup_failures=1, uptimes=(900.0, 960.0))
         with self.assertRaisesRegex(RuntimeError, 'validation failed'):
             self.initialize(setup_failures=1)
+
+    def test_paused_boot_monitor_is_restored_by_the_guest_without_the_launcher(self):
+        restore = host_platform.boot_monitor_restore('hypsys_system', limit=600)
+        self.assertTrue(restore.startswith('setsid sh -c '))
+        self.assertTrue(restore.endswith(' </dev/null >/dev/null 2>&1 &'))
+        loop = shlex.split(restore)[3]
+        self.assertIn('[ "$(getprop sys.boot_completed)" != 1 ]', loop)
+        self.assertIn('[ $i -lt 60 ]', loop)  # bounded: 600 s of 10 s polls
+        self.assertTrue(loop.endswith('start hypsys_system'))
+        # The pause and its restore are one root command, so a cancelled or
+        # timed-out launch cannot leave the service stopped.
+        replies = iter([Mock(returncode=0, stdout='running\n\n30\nskip\nskip\ntrue\n', stderr=''),
+                        Mock(returncode=0, stdout='', stderr='')])
+        with patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(launch, 'adb', side_effect=lambda *a, **k: next(replies)) as transport:
+            self.assertTrue(launch.guard_slow_boot({'port': 5590}))
+        root = shlex.split(transport.call_args_list[1].args[2])[3]
+        self.assertEqual(root, 'stop hypsys_system; ' + host_platform.boot_monitor_restore())
 
     def test_hardware_acceleration_leaves_boot_monitor_untouched(self):
         order, _, calls, _ = self.initialize()
