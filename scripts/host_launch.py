@@ -828,9 +828,6 @@ def start(root, config, command, environment, log):
     root, name, port, executable, avd, log = validate_request(root, config, command, log)
     owned_directory(root / 'logs')
     directory = job_directory()
-    if host == host_platform.LINUX:
-        from host_launch_linux import start as start_session
-        return start_session(directory, root, name, port, avd, executable, command, selected, log)
     owned_directory(directory, private=True)
     digest = hashlib.sha256(str(avd).encode()).hexdigest()[:24]
     label = LABEL_PREFIX + digest
@@ -850,6 +847,11 @@ def start(root, config, command, environment, log):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError('Another owned Emulator launch is already being prepared.') from error
+        if host == host_platform.LINUX:
+            # The same lock serializes reading the session record, checking the
+            # process and publishing the new record.
+            from host_launch_linux import start as start_session
+            return start_session(directory, root, name, port, avd, executable, command, selected, log)
         previous_host_log = previous_log(log, host_log, identity, directory)
         session = run_control('print', domain)
         if session.returncode:

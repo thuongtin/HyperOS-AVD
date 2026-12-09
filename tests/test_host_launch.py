@@ -1408,6 +1408,21 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         # macOS launchd jobs never receive the caller's desktop session.
         self.assertEqual(host_launch.selected_environment(caller), {'PATH': '/usr/bin'})
 
+    def test_concurrent_linux_launch_of_the_same_instance_is_refused(self):
+        import fcntl
+        config = {'sdk': str(self.root / 'sdk'), 'name': 'Linux_Device', 'port': 5590}
+        self.state.mkdir(mode=0o700)
+        holder = os.open(self.state / 'launch.lock', os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.object(host_platform, 'current', return_value=host_platform.LINUX), \
+                patch.object(host_launch, 'job_directory', return_value=self.state), \
+                patch('host_launch_linux.start') as session, \
+                self.assertRaisesRegex(RuntimeError, 'already being prepared'):
+            host_launch.start(self.workspace, config, self.command, {}, self.log)
+        session.assert_not_called()
+        self.assertFalse(self.log.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
