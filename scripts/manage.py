@@ -584,7 +584,7 @@ def prepare_storage(root, name, port, sdk, gib, folder):
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                        start_new_session=True)
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + host_platform.boot_timeout(host_platform.acceleration(host_check())[0])
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError('Storage repair emulator exited; inspect ' + str(log))
@@ -1053,7 +1053,7 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
     try:
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + host_platform.boot_timeout(host_platform.acceleration(host_check())[0])
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError('Previous firmware staging emulator exited; inspect ' + str(log))

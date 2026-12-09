@@ -92,7 +92,10 @@ def archive_log(log):
 
 
 def start(directory, root, name, port, avd, executable, command, environment, log,
-          proc=Path('/proc'), popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+          proc=Path('/proc'), popen=None, clock=None, sleep=None):
+    popen = popen or subprocess.Popen
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
     owned_directory(directory, private=True)
     label = LABEL_PREFIX + hashlib.sha256(str(avd).encode()).hexdigest()[:24]
     service = 'session/' + label

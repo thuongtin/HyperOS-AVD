@@ -138,11 +138,20 @@ class LaunchResult:
     service: str
 
 
-def selected_environment(environment):
+# A Linux Emulator window and its audio connect through the caller's desktop
+# session. These are never persisted; macOS launchd jobs do not receive them.
+LINUX_SESSION_KEYS = frozenset({
+    'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE',
+    'PULSE_SERVER', 'PIPEWIRE_REMOTE',
+})
+
+
+def selected_environment(environment, session_keys=frozenset()):
     """Persist only host rendering/Android settings, excluding caller credentials."""
     selected = {}
     for key, value in environment.items():
-        if key not in ENVIRONMENT_KEYS and not re.fullmatch(r'MVK_CONFIG_[A-Z0-9_]+', key):
+        if (key not in ENVIRONMENT_KEYS and key not in session_keys
+                and not re.fullmatch(r'MVK_CONFIG_[A-Z0-9_]+', key)):
             continue
         if not isinstance(value, str) or '\0' in value:
             raise RuntimeError('Invalid Emulator environment value: ' + key)
@@ -814,7 +823,8 @@ def start(root, config, command, environment, log):
         host = host_platform.current()
     except RuntimeError as error:
         raise RuntimeError('Detached Emulator launch requires a macOS GUI session or a Linux arm64 host.') from error
-    selected = selected_environment(environment)
+    selected = selected_environment(environment, LINUX_SESSION_KEYS if host == host_platform.LINUX
+                                    else frozenset())
     root, name, port, executable, avd, log = validate_request(root, config, command, log)
     owned_directory(root / 'logs')
     directory = job_directory()

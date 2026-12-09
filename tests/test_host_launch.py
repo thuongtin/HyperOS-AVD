@@ -48,6 +48,7 @@ class HostLaunchTests(unittest.TestCase):
         self.calls = []
         self.addCleanup(patch.stopall)
         patch.object(host_platform.platform, 'system', return_value='Darwin').start()
+        patch.object(host_platform.platform, 'machine', return_value='arm64').start()
         patch.object(host_launch, 'job_directory', return_value=self.directory).start()
         self.control_patch = patch.object(host_launch, 'run_control', side_effect=self.run_control)
         self.control = self.control_patch.start()
@@ -1365,15 +1366,25 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'another workspace'):
             self.start(pid=7004)
 
-    def test_host_launch_dispatches_linux_hosts_to_a_session(self):
+    def test_host_launch_dispatches_linux_hosts_to_a_session_with_display_variables(self):
         config = {'sdk': str(self.root / 'sdk'), 'name': 'Linux_Device', 'port': 5590}
+        caller = {'DISPLAY': ':1', 'XAUTHORITY': '/home/user/.Xauthority', 'WAYLAND_DISPLAY': 'wayland-0',
+                  'XDG_RUNTIME_DIR': '/run/user/1000', 'PATH': '/usr/bin',
+                  'GH_TOKEN': 'secret', 'AWS_SECRET_ACCESS_KEY': 'secret', 'SSH_AUTH_SOCK': '/tmp/agent'}
         with patch.object(host_platform, 'current', return_value=host_platform.LINUX), \
                 patch.object(host_launch, 'job_directory', return_value=self.state), \
                 patch.object(host_launch, 'run_control') as control, \
-                patch('host_launch_linux.start', return_value='session') as session:
-            self.assertEqual(host_launch.start(self.workspace, config, self.command, {}, self.log), 'session')
+                patch.object(host_launch_linux.subprocess, 'Popen', side_effect=self.popen(7010)) as popen, \
+                patch.object(host_launch_linux, 'process_start_time', return_value=11), \
+                patch.object(host_launch_linux, 'STARTUP_GRACE', 0):
+            result = host_launch.start(self.workspace, config, self.command, caller, self.log)
         control.assert_not_called()
-        self.assertEqual(session.call_args.args[:3], (self.state, self.workspace, 'Linux_Device'))
+        self.assertEqual(result.pid, 7010)
+        environment = popen.call_args.kwargs['env']
+        self.assertEqual(environment, {key: caller[key] for key in
+                                       ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'PATH')})
+        # macOS launchd jobs never receive the caller's desktop session.
+        self.assertEqual(host_launch.selected_environment(caller), {'PATH': '/usr/bin'})
 
 
 if __name__ == '__main__':
