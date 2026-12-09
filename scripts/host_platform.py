@@ -35,11 +35,14 @@ TCG_BOOT_MONITOR_SERVICE = 'hypsys_system'
 # blocks its main thread, and Android scales its watchdog and ANR timeouts by
 # ro.hw_timeout_multiplier (normally set by slow virtual devices). Boot-time
 # dexopt after an install or upgrade takes hours under TCG; apps are compiled
-# by the regular background dexopt job instead.
+# by the regular background dexopt job instead. Slow-boot restarts of
+# system_server must never escalate RescueParty to a userdata wipe prompt; the
+# runtime value is not written to persistent storage.
 TCG_BOOT_PROPERTIES = (
     ('ro.hw_timeout_multiplier', '10'),
     ('pm.dexopt.boot-after-ota', 'skip'),
     ('pm.dexopt.boot-after-mainline-update', 'skip'),
+    ('persist.sys.disable_rescue', 'true'),
 )
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')

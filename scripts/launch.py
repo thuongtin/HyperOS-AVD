@@ -163,7 +163,7 @@ def guard_slow_boot(config):
         if len(lines) < 2 + len(properties) or lines[1].strip() == '1':
             return False
         pause = lines[0].strip() == 'running'
-        commands = [f'/data/adb/ksu/bin/resetprop {name} {value}'
+        commands = [f'/data/adb/ksu/bin/resetprop -n {name} {value}'
                     for (name, value), current in zip(properties, lines[2:]) if current.strip() != value]
         commands += [f'stop {service}'] if pause else []
         if not commands:
