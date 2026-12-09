@@ -206,6 +206,20 @@ def select_runtime(runtime, installer, host=None):
     return installer
 
 
+def overlay_installer(runtime, installer, host=None):
+    """Return the installer path to record when it must drive this runtime, else None.
+
+    Unlike select_runtime this never raises: an incompatible runtime is
+    reported when it is started, with the same explanation.
+    """
+    host = current() if host is None else host
+    runtime, installer = Path(runtime), Path(installer)
+    if (host == MACOS or supports_host(runtime) or not supports_host(installer)
+            or runtime.resolve() == installer.resolve() or guest_differences(runtime, installer)):
+        return None
+    return str(installer)
+
+
 def which(name, host):
     found = shutil.which(name)
     if found:

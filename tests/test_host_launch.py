@@ -1196,9 +1196,12 @@ class HostPlatformTests(unittest.TestCase):
             self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.MACOS), bundled)
             # Only host-layer files differ, so Linux runs the installer's identical tree.
             self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.LINUX), installer)
+            self.assertEqual(host_platform.overlay_installer(bundled, installer, host_platform.LINUX), str(installer))
+            self.assertIsNone(host_platform.overlay_installer(bundled, installer, host_platform.MACOS))
             (bundled / 'scripts/patch_audio.py').write_text('PATCH = 2\n')
             with self.assertRaisesRegex(RuntimeError, 'patch_audio.py'):
                 host_platform.select_runtime(bundled, installer, host_platform.LINUX)
+            self.assertIsNone(host_platform.overlay_installer(bundled, installer, host_platform.LINUX))
             (bundled / 'scripts/patch_audio.py').write_text('PATCH = 1\n')
             (installer / 'modules/native-compat/extra.sh').write_text('#!/system/bin/sh\n')
             with self.assertRaisesRegex(RuntimeError, 'extra.sh'):
