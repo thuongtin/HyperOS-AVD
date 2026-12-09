@@ -1034,6 +1034,11 @@ class DiagnosticCommandTests(unittest.TestCase):
                     launch.main()
                 command = start.call_args.args[2]
                 self.assertEqual(command[command.index('-accel') + 1], accel)
+                if kvm:
+                    self.assertNotIn('-qemu', command)
+                else:
+                    # QEMU passthrough must close the command line.
+                    self.assertEqual(command[-5:], ['-qemu', '-cpu', 'max', '-machine', 'gic-version=3'])
                 self.assertEqual(command[command.index('-gpu') + 1], 'swiftshader_indirect')
                 environment.assert_called_once_with(
                     root, config['name'], enabled=False, multi_display=False, trackpad=False,
@@ -1188,6 +1193,8 @@ class HostPlatformTests(unittest.TestCase):
         self.assertIn('/dev/kvm', warning)
         with tempfile.TemporaryDirectory() as temporary:
             self.assertFalse(host_platform.kvm_usable(str(Path(temporary) / 'kvm')))
+        self.assertEqual(host_platform.qemu_options(['-accel', 'on']), [])
+        self.assertEqual(host_platform.qemu_options(['-accel', 'off'])[0], '-qemu')
         self.assertEqual(host_platform.boot_timeout(['-accel', 'on'], {}), host_platform.BOOT_TIMEOUT)
         self.assertEqual(host_platform.boot_timeout(['-accel', 'off'], {}), host_platform.TCG_BOOT_TIMEOUT)
         self.assertEqual(host_platform.boot_timeout(['-accel', 'off'], {'HYPEROS_AVD_BOOT_TIMEOUT': '900'}), 900)

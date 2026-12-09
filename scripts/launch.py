@@ -290,6 +290,7 @@ def main():
         command += runtime_options(image_build)
     if args.headless:
         command += ['-no-window']
+    command += host_platform.qemu_options(acceleration)
     from host_color import environment
     hooks = host_platform.host_hooks_supported(host)
     launch_environment = environment(ROOT, config['name'],

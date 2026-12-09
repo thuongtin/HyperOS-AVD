@@ -575,6 +575,7 @@ def prepare_storage(root, name, port, sdk, gib, folder):
     from rear_display_config import runtime_options
     command += vulkan_features(manifest.get('build', {}))
     command += runtime_options(manifest.get('build', {}))
+    command += host_platform.closing_options(host_check())
     say('正在检查加密用户分区的实际容量；完整备份已保存。',
         'Checking the decrypted userdata filesystem; a full backup is saved.')
     log = folder / 'storage-repair-emulator.log'
@@ -1043,6 +1044,7 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
         from rear_display_config import runtime_options
         command += vulkan_features(old.get('build', {}))
         command += runtime_options(old.get('build', {}))
+    command += host_platform.closing_options(host_check())
     say('正在启动升级前镜像，隔离旧补丁；完整用户数据备份已保存。',
         'Starting the previous firmware to gate old patches; full userdata backup is saved.')
     log = folder / 'module-upgrade-emulator.log'

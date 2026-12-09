@@ -22,6 +22,7 @@ DEFAULT_GPU = {MACOS: 'host', LINUX: 'swiftshader_indirect'}
 GPU_MODES = frozenset({'auto', 'host', 'swiftshader_indirect', 'guest', 'angle_indirect'})
 KVM_DEVICE = '/dev/kvm'
 BOOT_TIMEOUT = 300
+TCG_QEMU_OPTIONS = ('-qemu', '-cpu', 'max', '-machine', 'gic-version=3')
 TCG_BOOT_TIMEOUT = 4 * 3600
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
@@ -112,6 +113,19 @@ def acceleration(host, kvm=None):
     return ['-accel', 'off'], TCG_WARNING
 
 
+def qemu_options(acceleration_options):
+    """QEMU arguments that must close the Emulator command line.
+
+    On arm64 hosts the Emulator always asks QEMU for '-cpu host' and the host
+    GIC, which exist only with KVM. Software emulation needs an emulated CPU
+    and GICv3 instead. Everything after '-qemu' goes to QEMU, so callers append
+    this list last.
+    """
+    if list(acceleration_options) == ['-accel', 'off']:
+        return list(TCG_QEMU_OPTIONS)
+    return []
+
+
 def boot_timeout(acceleration_options, environment=None):
     """Seconds to wait for ADB and boot; software emulation needs far longer."""
     environment = os.environ if environment is None else environment
@@ -156,6 +170,11 @@ def crash_report_options(sdk, host, probe=None):
 def headless_options(host, sdk):
     """Acceleration, GPU and crash options for installer-owned helper boots."""
     return [*acceleration(host)[0], '-gpu', gpu_mode(host), *crash_report_options(sdk, host)]
+
+
+def closing_options(host):
+    """QEMU passthrough for installer-owned helper boots; append last."""
+    return qemu_options(acceleration(host)[0])
 
 
 def host_hooks_supported(host):
