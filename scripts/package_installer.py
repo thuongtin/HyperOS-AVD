@@ -21,6 +21,8 @@ def package(directory, version=VERSION):
     for path in build_host_color(REPO_ROOT):
         paths['tools/' + path.name] = path
     paths['docs/installing.md'] = REPO_ROOT / 'docs/installing.md'
+    # Linked from installing.md and from the Linux SDK error message.
+    paths['docs/linux-arm64.md'] = REPO_ROOT / 'docs/linux-arm64.md'
     require_case_unique(paths)
     files = {name: {'size': p.stat().st_size, 'sha256': sha256(p)} for name, p in paths.items()}
     archive = directory / f'HyperOS-AVD-Installer-v{version}-macos-arm64.zip'

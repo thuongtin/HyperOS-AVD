@@ -544,6 +544,9 @@ class InstallerReleaseTests(unittest.TestCase):
                     self.assertFalse(any((part in name.split('/') for part in ('images', 'avd', 'backups', 'local'))))
                 self.assertTrue(archive.getinfo('HyperOS-AVD/Install.command').external_attr >> 16 & 73)
                 self.assertTrue(archive.getinfo('HyperOS-AVD/Install-Linux.sh').external_attr >> 16 & 73)
+                # installing.md and the Linux SDK hint point at this guide.
+                self.assertIn('docs/linux-arm64.md', metadata['files'])
+                archive.getinfo('HyperOS-AVD/docs/linux-arm64.md')
                 names = [info.filename for info in archive.infolist()]
                 self.assertEqual(len({name.casefold() for name in names}), len(names))
                 self.assertEqual(json.loads(archive.read('HyperOS-AVD/installer.json'))['type'], 'installer')
