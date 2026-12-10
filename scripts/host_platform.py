@@ -47,6 +47,12 @@ TCG_BOOT_PROPERTIES = (
     ('pm.dexopt.boot-after-mainline-update', 'skip'),
     ('persist.sys.disable_rescue', 'true'),
 )
+# system_server waits 15 s for an app or WebView zygote to preload, a limit
+# that ro.hw_timeout_multiplier does not scale. Under TCG the WebView preload
+# alone takes longer, and the failed wait crashes system_server (WebViewZygote
+# NullPointerException) on every start. The ActivityManager shell command
+# below changes the wait for one system_server process only; nothing persists.
+TCG_ZYGOTE_PRELOAD_TIMEOUT_MS = 15000 * 30
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
                '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
 

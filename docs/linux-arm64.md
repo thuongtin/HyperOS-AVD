@@ -74,6 +74,7 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 - 拿到 KernelSU root 后，在开机完成前暂停 `hypsys_system` 服务（BootMonitor 所在的进程）。客户机内会同时安排在开机完成后自动恢复该服务，即使中途关闭启动脚本也不受影响。
 - 用 `resetprop` 把 `ro.hw_timeout_multiplier` 设为 30，按 Android 为慢速设备预留的方式放宽 Watchdog 和 ANR 超时。
 - 临时关闭 RescueParty（`persist.sys.disable_rescue`），避免慢速开机中 `system_server` 多次重启后提示清除数据。
+- 把 `system_server` 等待 WebView zygote 预加载的时间从 15 秒延长到 450 秒。软件模拟下预加载远超 15 秒，原超时会让 `system_server` 每次启动都崩溃重启。该设置只作用于当前的 `system_server` 进程，进程重启后启动脚本会重新设置。
 - 跳过开机 dexopt（`pm.dexopt.boot-after-ota=skip`），应用改由系统空闲时的后台 dexopt 编译。
 - 关闭开机动画，减少客户机 CPU 占用。
 

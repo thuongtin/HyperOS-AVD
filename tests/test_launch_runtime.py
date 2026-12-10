@@ -75,6 +75,12 @@ class LaunchBootMigrationTests(unittest.TestCase):
                 order.append('hold')
                 monitor.update(state='stopped', multiplier='30')
                 return Mock(returncode=0, stdout='', stderr='')
+            if 'set-app-zygote-preload-timeout' in command:
+                # One system_server (PID 4242) for the whole boot.
+                if '!= 4242 ]' in command:
+                    return Mock(returncode=1, stdout='', stderr='')
+                order.append('preload')
+                return Mock(returncode=0, stdout='4242\n', stderr='')
             if command == "su -W -c 'start hypsys_system'":
                 order.append('release')
                 monitor['state'] = 'running'
@@ -146,6 +152,26 @@ class LaunchBootMigrationTests(unittest.TestCase):
         self.assertIn('restarted after boot', output)
         self.assertEqual(sum("stop hypsys_system" in str(call) for call in calls), 1)
 
+    def test_software_emulation_extends_the_zygote_preload_wait_once_per_system_server(self):
+        with patch.object(launch, 'GUARD_INTERVAL', 0), patch.object(launch.time, 'sleep'):
+            order, output, calls, _ = self.initialize(software_emulation=True, slow_polls=3)
+        self.assertEqual(order[:3], ['hold', 'preload', 'release'])
+        self.assertEqual(order.count('preload'), 1)
+        self.assertIn('zygote preload wait extended to 450 s (system_server PID 4242)', output)
+        command = next(call.args[2] for call in calls if 'zygote-preload' in str(call))
+        self.assertNotIn('su ', command)  # ActivityManager accepts it from the shell user
+        self.assertIn('set-app-zygote-preload-timeout 450000', command)
+        # A new system_server gets the setting again; failures keep the last PID.
+        replies = [Mock(returncode=0, stdout='5151\n', stderr=''), Mock(returncode=20, stdout='', stderr=''),
+                   subprocess.TimeoutExpired(['adb'], 30)]
+        with patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(launch, 'adb', side_effect=replies) as transport:
+            self.assertEqual(launch.extend_zygote_preload({'port': 5590}, '4242'), '5151')
+            self.assertEqual(launch.extend_zygote_preload({'port': 5590}, '5151'), '5151')
+            self.assertEqual(launch.extend_zygote_preload({'port': 5590}, '5151'), '5151')
+        self.assertIn('"$pid" != 4242 ]', transport.call_args_list[0].args[2])
+        self.assertIn('"$pid" != 5151 ]', transport.call_args_list[1].args[2])
+
     def test_software_emulation_resumes_setup_after_a_firmware_reboot(self):
         with patch.object(launch.time, 'sleep'):
             order, output, _, _ = self.initialize(software_emulation=True, setup_failures=1,
@@ -215,7 +241,7 @@ class LaunchBootMigrationTests(unittest.TestCase):
     def test_hardware_acceleration_leaves_boot_monitor_untouched(self):
         order, _, calls, _ = self.initialize()
         self.assertNotIn('hold', order)
-        self.assertFalse(any('hypsys_system' in str(call) for call in calls))
+        self.assertFalse(any('hypsys_system' in str(call) or 'zygote-preload' in str(call) for call in calls))
 
     def test_boot_monitor_is_paused_only_while_it_can_still_reboot(self):
         config = {'port': 5590}

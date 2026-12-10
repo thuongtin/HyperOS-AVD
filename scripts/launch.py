@@ -184,6 +184,29 @@ def guard_slow_boot(config, deadline=None):
     return pause
 
 
+def extend_zygote_preload(config, configured=None, deadline=None):
+    """Under software emulation only: lengthen the zygote preload wait.
+
+    The setting lives in one system_server process, so it is applied again
+    whenever a new system_server appears. Returns the PID that has it.
+    """
+    known = configured if configured and configured.isdigit() else '0'
+    timeout = host_platform.TCG_ZYGOTE_PRELOAD_TIMEOUT_MS
+    command = (f'pid=$(pidof system_server) && [ "$pid" != {known} ] && '
+               f'cmd activity set-app-zygote-preload-timeout {timeout} >/dev/null && echo "$pid"')
+    try:
+        result = adb(config, 'shell', command, capture_output=True, text=True, timeout=30, deadline=deadline)
+    except subprocess.TimeoutExpired:
+        return configured
+    pid = result.stdout.strip() if result.returncode == 0 else ''
+    if not pid.isdigit():
+        # Unchanged process, or ActivityManager is not published yet.
+        return configured
+    print(f'Software emulation: zygote preload wait extended to {timeout // 1000} s '
+          f'(system_server PID {pid}).', flush=True)
+    return pid
+
+
 def release_boot_monitor(config):
     """Restart the paused service right after sys.boot_completed.
 
@@ -293,6 +316,7 @@ def boot(config, wait, software_emulation):
             print('The guest restarted during setup; continuing on the next boot.', flush=True)
     deadline = time.monotonic() + wait
     next_guard = time.monotonic() + GUARD_INTERVAL
+    preloading = None
     while time.monotonic() < deadline:
         try:
             completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
@@ -305,6 +329,7 @@ def boot(config, wait, software_emulation):
             # A restarted guest starts the service again; pause it on every
             # boot, without adding a root shell to every slow poll.
             held = guard_slow_boot(config, deadline=deadline) or held
+            preloading = extend_zygote_preload(config, preloading, deadline=deadline)
             next_guard = time.monotonic() + GUARD_INTERVAL
         time.sleep(3)
     else:
