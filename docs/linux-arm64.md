@@ -5,7 +5,7 @@ HyperOS-AVD 的镜像均为 arm64-v8a 客户机，与宿主系统无关。除 Ap
 ## 环境要求
 
 - **系统**：Linux aarch64，Python 3.9 或更新版本。
-- **硬件加速**：建议提供可读写的 `/dev/kvm`。没有 KVM 时会自动改用软件模拟（TCG）并给出提示，系统可以启动，但速度很慢，首次开机可能需要一小时以上。
+- **硬件加速**：需要可读写的 `/dev/kvm`。有 KVM 的 Linux arm64 主机是受支持的运行方式。没有 KVM 时会自动改用软件模拟（TCG）并给出提示，这种模式只用于验证能否开机：系统大约 1.5 小时后完成开机，但开机后的设置步骤（尤其是安装 Core 兼容模块）无法稳定完成，不适合日常使用。
 - **内存与磁盘**：默认配置需要 6 GiB 内存给手机实例，磁盘建议预留 60 GiB 以上。
 - **系统工具**：
   ```sh
@@ -67,7 +67,9 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
   ```
   之后日志会显示 `Selecting Vulkan device: llvmpipe`。
 
-### 没有 KVM 时的开机
+### 没有 KVM 时的开机（仅用于开机验证）
+
+没有 KVM 时只能验证镜像能否开机，不能当作完整可用的环境。启动脚本会在启动前提示这一点。
 
 软件模拟下首次开机远慢于真机，会先后触发两道看门狗：HyperOS 的开机监控（BootMonitor，开机约 20 分钟未完成就重启系统）和 Android 框架的 Watchdog（PackageManager 首次扫描阻塞主线程时结束 `system_server`）。安装或升级后的开机还会先校验全部应用（开机 dexopt），软件模拟下需要数小时。启动脚本仅在软件模拟时做以下处理，有 KVM 的主机和 macOS 不受影响：
 
@@ -82,7 +84,15 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 
 开机完成后，启动脚本还要更新 KernelSU、写入默认设置并安装兼容模块，软件模拟下这一阶段需要一到两小时。这段时间客户机 CPU 一直满载，PackageManager 固定 10 分钟的看门狗可能让 `system_server` 重启，客户机本身也可能重启。启动脚本遇到这两种情况都会等 Android 重新就绪（客户机重启时先守护下一次开机），再从头执行这些步骤，最多重试两次。在拿到 root 之前就已启动的 `system_server` 仍按原超时运行，可能再被 Watchdog 重启一次，之后的进程会使用放宽后的超时。
 
-在 4 核 Ampere 云服务器（无 KVM，3 个虚拟 CPU、6 GiB 内存）上实测全新安装的手机版：模拟器启动后约 1 小时 27 分钟 `sys.boot_completed` 变为 1，其间 BootMonitor 重启一次、`system_server` 重启一次；开机完成后系统持续运行，未再被重启。软件模拟只适合验证和排查，日常使用请提供 `/dev/kvm`。
+在 4 核 Ampere 云服务器（无 KVM，给客户机 3 个虚拟 CPU、6 GiB 内存）上，用全新安装的手机版做了多次完整测试，结果如下：
+
+- 安装约 30 分钟。模拟器启动后约 1 小时 26 分钟 `sys.boot_completed` 变为 1。其间 BootMonitor 在拿到 root 前重启一次，拿到 root 前启动的 `system_server` 被 Watchdog 重启一次。
+- 开机完成后恢复 BootMonitor，之后的 3 个多小时内没有再被 BootMonitor 重启。
+- KernelSU 更新需要约 1 小时（单次安装管理器应用就要 30–60 分钟），写入默认设置还要约 1 小时。
+- 开机后的设置阶段，PackageManager 的 10 分钟看门狗在两次测试中各重启了一次 `system_server`，启动脚本已能等它恢复后继续。
+- 安装 Core 兼容模块时，客户机在两次测试中先后出现自行重启和卡死后关机，日志里没有可用的原因。因此软件模拟下启动脚本无法稳定走到“HyperOS is ready”。
+
+结论：软件模拟只用于确认镜像能开机，日常使用和完整设置请在提供 `/dev/kvm` 的主机上运行。
 
 ## 与 macOS 的差异
 

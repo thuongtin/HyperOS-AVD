@@ -1201,6 +1201,9 @@ class HostPlatformTests(unittest.TestCase):
         options, warning = host_platform.acceleration(host_platform.LINUX, kvm=False)
         self.assertEqual(options, ['-accel', 'off'])
         self.assertIn('/dev/kvm', warning)
+        # TCG is positioned as boot validation only; users are told up front.
+        self.assertIn('boot validation only', warning)
+        self.assertIn('not reliable', warning)
         with tempfile.TemporaryDirectory() as temporary:
             self.assertFalse(host_platform.kvm_usable(str(Path(temporary) / 'kvm')))
         self.assertTrue(host_platform.software_emulation(['-accel', 'off']))

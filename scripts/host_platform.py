@@ -54,7 +54,9 @@ TCG_BOOT_PROPERTIES = (
 # below changes the wait for one system_server process only; nothing persists.
 TCG_ZYGOTE_PRELOAD_TIMEOUT_MS = 15000 * 30
 TCG_WARNING = ('/dev/kvm is not available; the Emulator falls back to software CPU emulation '
-               '(TCG). First boot can take an hour or more. Enable KVM for usable performance.')
+               '(TCG). This mode is for boot validation only: the guest boots in about 1.5 hours, '
+               'but post-boot setup (Core compatibility module) is not reliable. Use a host with '
+               'KVM for a working instance.')
 
 # Files whose behavior is host-specific. A release runtime that predates Linux
 # support may run on Linux through the installer's own copy of these files only
