@@ -594,7 +594,7 @@ def _prepare_storage(root, name, port, sdk, gib, folder):
     log = folder / 'storage-repair-emulator.log'
     process, validated_guest, record = None, False, None
     software = host_platform.software_emulation(host_platform.acceleration(host_check())[0])
-    next_guard = 0.0
+    next_guard, preloading = 0.0, None
     try:
         single_instance()
         with log.open('wb') as output:
@@ -617,8 +617,9 @@ def _prepare_storage(root, name, port, sdk, gib, folder):
                     validated_guest = True
                     if software and time.monotonic() >= next_guard:
                         # Same slow-boot protection as a normal TCG launch.
-                        from launch import GUARD_INTERVAL, guard_slow_boot
+                        from launch import GUARD_INTERVAL, extend_zygote_preload, guard_slow_boot
                         guard_slow_boot(config, deadline=deadline)
+                        preloading = extend_zygote_preload(config, preloading, deadline=deadline)
                         next_guard = time.monotonic() + GUARD_INTERVAL
                     boot = common.adb(config, 'shell', 'getprop sys.boot_completed',
                                       capture_output=True, text=True, timeout=15, deadline=deadline)
@@ -1104,8 +1105,9 @@ def _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile
         validated_guest = True
         if host_platform.software_emulation(host_platform.acceleration(host_check())[0]):
             # The previous firmware's module audit runs while that guest boots.
-            from launch import guard_slow_boot
+            from launch import extend_zygote_preload, guard_slow_boot
             guard_slow_boot(config)
+            extend_zygote_preload(config)
         validate_upgrade_guest(config, profile['incremental'])
         guarded = []
         if legacy or profile['hyperos'] == '4.0.17.0.XFRCNXM':

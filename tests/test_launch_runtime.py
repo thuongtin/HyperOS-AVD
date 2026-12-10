@@ -147,7 +147,7 @@ class LaunchBootMigrationTests(unittest.TestCase):
     def test_software_emulation_pauses_boot_monitor_until_boot_completes(self):
         order, output, calls, _ = self.initialize(software_emulation=True)
         # Paused once before setup, restarted right after sys.boot_completed.
-        self.assertEqual(order, ['hold', 'release', 'kernel', 'uninstall', 'lifecycle', 'native'])
+        self.assertEqual(order, ['hold', 'preload', 'release', 'kernel', 'uninstall', 'lifecycle', 'native'])
         self.assertIn('HyperOS BootMonitor paused', output)
         self.assertIn('restarted after boot', output)
         self.assertEqual(sum("stop hypsys_system" in str(call) for call in calls), 1)
@@ -155,8 +155,12 @@ class LaunchBootMigrationTests(unittest.TestCase):
     def test_software_emulation_extends_the_zygote_preload_wait_once_per_system_server(self):
         with patch.object(launch, 'GUARD_INTERVAL', 0), patch.object(launch.time, 'sleep'):
             order, output, calls, _ = self.initialize(software_emulation=True, slow_polls=3)
+        # Set right after root, before the first slow poll, then kept per PID.
         self.assertEqual(order[:3], ['hold', 'preload', 'release'])
         self.assertEqual(order.count('preload'), 1)
+        with patch.object(launch.time, 'sleep'):
+            order, _, _, _ = self.initialize(software_emulation=True)
+        self.assertEqual(order[:3], ['hold', 'preload', 'release'])
         self.assertIn('zygote preload wait extended to 450 s (system_server PID 4242)', output)
         command = next(call.args[2] for call in calls if 'zygote-preload' in str(call))
         self.assertNotIn('su ', command)  # ActivityManager accepts it from the shell user
@@ -187,14 +191,14 @@ class LaunchBootMigrationTests(unittest.TestCase):
             order, output, _, _ = self.initialize(software_emulation=True, native_failures=1,
                                                   uptimes=(900.0, 7200.0, 40.0, 300.0, 600.0))
         # The next boot is guarded again before the whole setup repeats.
-        self.assertEqual(order, ['hold', 'release', *setup, 'hold', 'release', *setup])
+        self.assertEqual(order, ['hold', 'preload', 'release', *setup, 'hold', 'preload', 'release', *setup])
         self.assertIn('restarted during post-boot setup', output)
         self.assertIn('HyperOS is ready', output)
         # The guest was already restarting when boot handed over to setup.
         with patch.object(launch.time, 'sleep'):
             order, _, _, _ = self.initialize(software_emulation=True, native_failures=1,
                                              uptimes=(900.0, None, 300.0, 600.0))
-        self.assertEqual(order, ['hold', 'release', *setup, 'hold', 'release', *setup])
+        self.assertEqual(order, ['hold', 'preload', 'release', *setup, 'hold', 'preload', 'release', *setup])
         failures = (
             # The guest kept running: the failure is real.
             {'software_emulation': True, 'native_failures': 1, 'uptimes': (900.0, 7200.0, 7260.0)},

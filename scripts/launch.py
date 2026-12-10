@@ -316,7 +316,8 @@ def boot(config, wait, software_emulation):
             print('The guest restarted during setup; continuing on the next boot.', flush=True)
     deadline = time.monotonic() + wait
     next_guard = time.monotonic() + GUARD_INTERVAL
-    preloading = None
+    # system_server reads the wait when a preload starts; set it before that.
+    preloading = extend_zygote_preload(config, deadline=deadline) if software_emulation else None
     while time.monotonic() < deadline:
         try:
             completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,

@@ -171,9 +171,15 @@ class ManageGuestStorageTests(unittest.TestCase):
         with patch('host_platform.kvm_usable', return_value=False), \
                 patch('host_platform.emulator_supports', return_value=False), \
                 patch('host_launch_linux.check_single_instance'), \
-                patch('launch.guard_slow_boot', side_effect=lambda config, **_: self.events.append('guard')) as guard:
+                patch('launch.guard_slow_boot', side_effect=lambda config, **_: self.events.append('guard')) as guard, \
+                patch('launch.extend_zygote_preload', side_effect=lambda config, pid, **_: self.events.append('preload') or '4242') as preload:
             self.prepare()
         guard.assert_called_once()
+        # The helper boot needs the same zygote preload wait as a normal launch.
+        preload.assert_called_once()
+        self.assertEqual(preload.call_args.args[1:], (None,))
+        self.assertIsInstance(preload.call_args.kwargs['deadline'], float)
+        self.assertLess(self.events.index('preload'), self.events.index('verify-and-grow'))
         self.assertEqual(guard.call_args.args[0]['port'], self.port)
         # The guard's own guest commands stay inside the helper boot's deadline.
         self.assertIsInstance(guard.call_args.kwargs['deadline'], float)
