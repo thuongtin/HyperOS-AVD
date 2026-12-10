@@ -77,7 +77,9 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 - 跳过开机 dexopt（`pm.dexopt.boot-after-ota=skip`），应用改由系统空闲时的后台 dexopt 编译。
 - 关闭开机动画，减少客户机 CPU 占用。
 
-这些调整只在当次开机有效，不写入镜像，也不保存到用户数据，SELinux 保持 Enforcing。全新实例的第一次开机还没有 root，可能会被 BootMonitor 重启一次，启动脚本会在下一次开机时继续完成设置。在拿到 root 之前就已启动的 `system_server` 仍按原超时运行，可能再被 Watchdog 重启一次，之后的进程会使用放宽后的超时。
+这些调整只在当次开机有效，不写入镜像，也不保存到用户数据，SELinux 保持 Enforcing。全新实例的第一次开机还没有 root，可能会被 BootMonitor 重启一次，启动脚本会在下一次开机时继续完成设置。
+
+开机完成后，启动脚本还要更新 KernelSU、写入默认设置并安装兼容模块，软件模拟下这一阶段需要两小时左右。期间客户机如果重启，启动脚本会重新守护下一次开机，再从头执行这些步骤（最多重试两次），不会把未受保护的开机留给 BootMonitor。在拿到 root 之前就已启动的 `system_server` 仍按原超时运行，可能再被 Watchdog 重启一次，之后的进程会使用放宽后的超时。
 
 在 4 核 Ampere 云服务器（无 KVM，3 个虚拟 CPU、6 GiB 内存）上实测全新安装的手机版：模拟器启动后约 1 小时 27 分钟 `sys.boot_completed` 变为 1，其间 BootMonitor 重启一次、`system_server` 重启一次；开机完成后系统持续运行，未再被重启。软件模拟只适合验证和排查，日常使用请提供 `/dev/kvm`。
 

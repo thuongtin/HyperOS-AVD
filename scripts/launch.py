@@ -17,6 +17,8 @@ from setup import configure
 VULKAN_BASE_FEATURES = 'VulkanBatchedDescriptorSetUpdate'
 # Seconds between software-emulation boot guard checks while waiting for boot.
 GUARD_INTERVAL = 60
+# Guest restarts tolerated during software-emulation post-boot setup.
+SETUP_RESTARTS = 2
 
 
 def is_os4():
@@ -243,7 +245,35 @@ def prepare_root(config, software_emulation=False):
     return manager_apk, result, held
 
 
+def restarted_since(config, started):
+    """True when the guest kernel restarted after ``started`` uptime seconds.
+
+    An unreachable guest counts as restarting; the next boot wait still has
+    its own deadline if it never returns.
+    """
+    now = guest_uptime(config)
+    return started is not None and (now is None or now < started)
+
+
 def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software_emulation=False):
+    restarts = SETUP_RESTARTS if software_emulation else 0
+    while True:
+        manager_apk, result = boot(config, wait, software_emulation)
+        started = guest_uptime(config) if software_emulation else None
+        try:
+            return setup(config, manager_apk, result, bypass_oobe, rotate_window)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            # Post-boot setup can run for hours under software emulation. A
+            # guest restart in that window must not leave the next boot
+            # unguarded; every setup step is safe to repeat on a later boot.
+            if not restarts or not restarted_since(config, started):
+                raise
+            restarts -= 1
+            print('The guest restarted during post-boot setup; continuing on the next boot.', flush=True)
+
+
+def boot(config, wait, software_emulation):
+    """Wait for KernelSU root and sys.boot_completed; return (manager APK, root check)."""
     deadline = time.monotonic() + wait
     while True:
         wait_for_adb(config, deadline, wait)
@@ -255,9 +285,8 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
             # A software-emulated first boot can still be restarted by the
             # firmware before setup finishes. Retry on the next boot only when
             # the guest really restarted; any other failure stays fatal.
-            now = guest_uptime(config) if software_emulation else None
-            if (not software_emulation or started is None or time.monotonic() >= deadline
-                    or (now is not None and now >= started)):
+            if (not software_emulation or time.monotonic() >= deadline
+                    or not restarted_since(config, started)):
                 raise
             print('The guest restarted during setup; continuing on the next boot.', flush=True)
     deadline = time.monotonic() + wait
@@ -281,6 +310,11 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
                            'Inspect logs/emulator-current.log.')
     if held:
         release_boot_monitor(config)
+    return manager_apk, result
+
+
+def setup(config, manager_apk, result, bypass_oobe, rotate_window):
+    """Post-boot userspace, defaults and modules; every step is safe to repeat."""
     if is_os4():
         from apply_kernelsu_update import install as update_ksu
         current_ksu = update_ksu(config, ROOT)

@@ -44,12 +44,13 @@ PAUSE_COMMANDS = ['stop hypsys_system', host_platform.boot_monitor_restore()]
 class LaunchBootMigrationTests(unittest.TestCase):
 
     def initialize(self, supported=True, failure=None, slow_polls=0, software_emulation=False,
-                   setup_failures=0, uptimes=()):
+                   setup_failures=0, uptimes=(), native_failures=0):
         order = []
         config = {'name': 'Any_Renamed_AVD', 'port': 5590}
         slow = [slow_polls]
         monitor = {'state': 'running', 'multiplier': ''}
         failures = [setup_failures]
+        native_left = [native_failures]
         clock = iter(uptimes)
 
         def adb(_config, *arguments, **_kwargs):
@@ -104,6 +105,10 @@ class LaunchBootMigrationTests(unittest.TestCase):
 
         def standard(_config, platform_context=None):
             order.append('native')
+            if native_left[0]:
+                native_left[0] -= 1
+                monitor.update(state='running', multiplier='')  # the guest rebooted
+                raise RuntimeError('Flutter overlay command failed: adb: device offline')
 
         def lifecycle(_config):
             order.append('lifecycle')
@@ -149,6 +154,29 @@ class LaunchBootMigrationTests(unittest.TestCase):
         self.assertEqual(order[-5:], ['release', 'kernel', 'uninstall', 'lifecycle', 'native'])
         self.assertIn('restarted during setup', output)
         self.assertIn('HyperOS is ready', output)
+
+    def test_software_emulation_reboots_during_post_boot_setup_rerun_it_on_the_next_boot(self):
+        setup = ['kernel', 'uninstall', 'lifecycle', 'native']
+        with patch.object(launch.time, 'sleep'):
+            order, output, _, _ = self.initialize(software_emulation=True, native_failures=1,
+                                                  uptimes=(900.0, 7200.0, 40.0, 300.0, 600.0))
+        # The next boot is guarded again before the whole setup repeats.
+        self.assertEqual(order, ['hold', 'release', *setup, 'hold', 'release', *setup])
+        self.assertIn('restarted during post-boot setup', output)
+        self.assertIn('HyperOS is ready', output)
+        failures = (
+            # The guest kept running: the failure is real.
+            {'software_emulation': True, 'native_failures': 1, 'uptimes': (900.0, 7200.0, 7260.0)},
+            # Hardware-accelerated launches never retry.
+            {'native_failures': 1},
+            # Restarts are bounded.
+            {'software_emulation': True, 'native_failures': 3,
+             'uptimes': (900.0, 7200.0, 40.0) * 3},
+        )
+        for options in failures:
+            with self.subTest(options=options), patch.object(launch.time, 'sleep'), \
+                    self.assertRaisesRegex(RuntimeError, 'device offline'):
+                self.initialize(**options)
 
     def test_setup_failure_without_reboot_stays_fatal(self):
         with self.assertRaisesRegex(RuntimeError, 'validation failed'):
