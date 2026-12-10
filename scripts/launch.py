@@ -346,6 +346,10 @@ def main():
                              'or set HYPEROS_AVD_GPU)')
     args = parser.parse_args()
     host = host_check()
+    acceleration, warning = host_platform.acceleration(host)
+    # Guest commands issued by this launch, including a storage repair boot
+    # started by prepare_userdata, inherit the scale.
+    os.environ['HYPEROS_AVD_TIMEOUT_SCALE'] = str(host_platform.software_timeout_scale(acceleration))
     config = runtime()
     port_free(config['port'])
     if not (ROOT / 'images/userdata.img').is_file():
@@ -364,11 +368,8 @@ def main():
     memory = str(int(properties.get('hw.ramSize', '2560')))
     build = ROOT / 'local/build.json'
     cores = str(int(properties.get('hw.cpu.ncore', '2')))
-    acceleration, warning = host_platform.acceleration(host)
     if warning:
         print('Warning: ' + warning, flush=True)
-    # Guest commands issued by this launch and its setup helpers inherit it.
-    os.environ['HYPEROS_AVD_TIMEOUT_SCALE'] = str(host_platform.software_timeout_scale(acceleration))
     command = [str(Path(config['sdk']).resolve() / 'emulator/emulator'), '-avd', config['name'],
                '-sysdir', str(ROOT / 'images'), '-port', str(config['port']),
                '-no-snapshot-load', '-no-snapshot-save', *acceleration,

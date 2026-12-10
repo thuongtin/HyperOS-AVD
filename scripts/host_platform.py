@@ -187,6 +187,30 @@ def software_timeout_scale(acceleration_options, environment=None):
     return TCG_TIMEOUT_SCALE if software_emulation(acceleration_options) else 1
 
 
+class guest_timeout_scale:
+    """Apply the default guest command scale for a helper boot, then restore it.
+
+    A scale chosen by the user or an enclosing launch is kept unchanged.
+    """
+
+    def __init__(self, acceleration_options, environment=None):
+        self.environment = os.environ if environment is None else environment
+        self.acceleration_options = acceleration_options
+        self.added = False
+
+    def __enter__(self):
+        if 'HYPEROS_AVD_TIMEOUT_SCALE' not in self.environment:
+            self.environment['HYPEROS_AVD_TIMEOUT_SCALE'] = str(
+                software_timeout_scale(self.acceleration_options, self.environment))
+            self.added = True
+        return int(self.environment['HYPEROS_AVD_TIMEOUT_SCALE'])
+
+    def __exit__(self, *_):
+        if self.added:
+            self.environment.pop('HYPEROS_AVD_TIMEOUT_SCALE', None)
+        return False
+
+
 def boot_timeout(acceleration_options, environment=None):
     """Seconds to wait for ADB and boot; software emulation needs far longer."""
     environment = os.environ if environment is None else environment

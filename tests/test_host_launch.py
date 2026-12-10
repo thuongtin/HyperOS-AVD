@@ -1017,6 +1017,7 @@ class DiagnosticCommandTests(unittest.TestCase):
             avd.mkdir(parents=True)
             (avd / 'config.ini').write_text('hw.ramSize=6144\nhw.cpu.ncore=4\n')
             config = {'sdk': str(root / 'sdk'), 'name': 'Own_Device', 'port': 5586}
+            seen = []
             for kvm, accel, wait in ((False, 'off', host_platform.TCG_BOOT_TIMEOUT),
                                      (True, 'on', host_platform.BOOT_TIMEOUT)):
                 with self.subTest(kvm=kvm), \
@@ -1024,7 +1025,9 @@ class DiagnosticCommandTests(unittest.TestCase):
                         patch.object(launch, 'host_check', return_value=host_platform.LINUX), \
                         patch.object(launch, 'runtime', return_value=config), \
                         patch.object(launch, 'port_free'), patch.object(launch, 'configure'), \
-                        patch.object(launch, 'fetch_ksu'), patch.object(launch, 'prepare_userdata'), \
+                        patch.object(launch, 'fetch_ksu'), \
+                        patch.object(launch, 'prepare_userdata', side_effect=lambda _config: seen.append(
+                            os.environ.get('HYPEROS_AVD_TIMEOUT_SCALE'))), \
                         patch.object(launch, 'initialize') as initialize, \
                         patch.object(host_platform, 'kvm_usable', return_value=kvm), \
                         patch.dict(os.environ, {}, clear=False) as environment_variables, \
@@ -1047,6 +1050,8 @@ class DiagnosticCommandTests(unittest.TestCase):
                     root, config['name'], enabled=False, multi_display=False, trackpad=False,
                     emulator=(root / 'sdk/emulator/qemu/linux-aarch64/qemu-system-aarch64').resolve())
                 # Only software emulation relaxes the firmware BootMonitor.
+                # A storage repair boot inside prepare_userdata already sees the scale.
+                self.assertEqual(seen[-1], str(host_platform.TCG_TIMEOUT_SCALE if not kvm else 1))
                 initialize.assert_called_once_with(config, bypass_oobe=False, rotate_window=True, wait=wait,
                                                    software_emulation=not kvm)
 
@@ -1224,6 +1229,20 @@ class HostPlatformTests(unittest.TestCase):
             common.adb(config, 'shell', 'id')
         self.assertEqual(run.call_args_list[0].kwargs['timeout'], 150)
         self.assertNotIn('timeout', run.call_args_list[1].kwargs)
+
+    def test_helper_boots_borrow_the_guest_timeout_scale_without_overriding_the_user(self):
+        environment = {}
+        with host_platform.guest_timeout_scale(['-accel', 'off'], environment) as scale:
+            self.assertEqual(scale, host_platform.TCG_TIMEOUT_SCALE)
+            self.assertEqual(environment['HYPEROS_AVD_TIMEOUT_SCALE'], str(host_platform.TCG_TIMEOUT_SCALE))
+        self.assertEqual(environment, {})
+        environment = {'HYPEROS_AVD_TIMEOUT_SCALE': '7'}
+        with host_platform.guest_timeout_scale(['-accel', 'off'], environment) as scale:
+            self.assertEqual(scale, 7)
+        self.assertEqual(environment, {'HYPEROS_AVD_TIMEOUT_SCALE': '7'})
+        with host_platform.guest_timeout_scale(['-accel', 'on'], environment := {}) as scale:
+            self.assertEqual(scale, 1)
+        self.assertEqual(environment, {})
 
     def test_gpu_mode_defaults_per_host_and_rejects_unknown_values(self):
         with patch.dict(os.environ, {}, clear=True):

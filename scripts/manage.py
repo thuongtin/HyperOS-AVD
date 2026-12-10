@@ -545,6 +545,12 @@ def storage_boot_metadata(root, folder):
 
 
 def prepare_storage(root, name, port, sdk, gib, folder):
+    """Guest-scoped storage repair, with the host's guest command timeout scale."""
+    with host_platform.guest_timeout_scale(host_platform.acceleration(host_check())[0]):
+        return _prepare_storage(root, name, port, sdk, gib, folder)
+
+
+def _prepare_storage(root, name, port, sdk, gib, folder):
     """Repair legacy encrypted capacity only through the owned decrypted guest."""
     root, sdk, folder = Path(root), Path(sdk), Path(folder)
     validate_name(name)
@@ -1024,6 +1030,12 @@ def audit_firmware_modules(config, old, workspace, *, guarded_ids=()):
 
 
 def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, legacy):
+    """Previous-firmware module gate, with the host's guest command timeout scale."""
+    with host_platform.guest_timeout_scale(host_platform.acceleration(host_check())[0]):
+        return _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile, legacy=legacy)
+
+
+def _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile, *, legacy):
     """Run the verified old image only inside the existing backup transaction."""
     # Never execute modified old firmware/tool inputs as an upgrade helper.
     required = {'images/system.img', 'images/kernel-ranchu', 'images/ramdisk.img',
