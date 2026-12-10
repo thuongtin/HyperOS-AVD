@@ -266,7 +266,9 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
             # Post-boot setup can run for hours under software emulation. A
             # guest restart in that window must not leave the next boot
             # unguarded; every setup step is safe to repeat on a later boot.
-            if not restarts or not restarted_since(config, started):
+            # An unreadable uptime right after boot already means the guest
+            # was going away, so it cannot prove the failure was local.
+            if not restarts or not (started is None or restarted_since(config, started)):
                 raise
             restarts -= 1
             print('The guest restarted during post-boot setup; continuing on the next boot.', flush=True)

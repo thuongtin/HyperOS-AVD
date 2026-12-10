@@ -164,6 +164,11 @@ class LaunchBootMigrationTests(unittest.TestCase):
         self.assertEqual(order, ['hold', 'release', *setup, 'hold', 'release', *setup])
         self.assertIn('restarted during post-boot setup', output)
         self.assertIn('HyperOS is ready', output)
+        # The guest was already restarting when boot handed over to setup.
+        with patch.object(launch.time, 'sleep'):
+            order, _, _, _ = self.initialize(software_emulation=True, native_failures=1,
+                                             uptimes=(900.0, None, 300.0, 600.0))
+        self.assertEqual(order, ['hold', 'release', *setup, 'hold', 'release', *setup])
         failures = (
             # The guest kept running: the failure is real.
             {'software_emulation': True, 'native_failures': 1, 'uptimes': (900.0, 7200.0, 7260.0)},
