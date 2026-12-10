@@ -1286,6 +1286,22 @@ class HostPlatformTests(unittest.TestCase):
             (bundled / host_platform.HOST_SUPPORT_MARKER).write_text('# host support\n')
             self.assertEqual(host_platform.select_runtime(bundled, installer, host_platform.LINUX), bundled)
 
+    def test_manager_start_prefers_the_recorded_installer(self):
+        import manage
+        with tempfile.TemporaryDirectory() as temporary:
+            bundled, installer = self.runtime_pair(Path(temporary))
+            other = Path(temporary) / 'other-installer'
+            shutil.copytree(installer, other)
+            (other / 'scripts/patch_audio.py').write_text('PATCH = 99\n')
+            with patch.object(host_platform, 'current', return_value=host_platform.LINUX), \
+                    patch.object(manage, 'REPO_ROOT', other):
+                # This installer's firmware files differ, but the recorded one matches.
+                self.assertEqual(manage.host_runtime(bundled, str(installer)), installer)
+                with self.assertRaisesRegex(RuntimeError, 'patch_audio.py'):
+                    manage.host_runtime(bundled, None)
+                with self.assertRaisesRegex(RuntimeError, 'patch_audio.py'):
+                    manage.host_runtime(bundled, str(Path(temporary) / 'moved-away'))
+
     def test_runtime_selection_requires_a_linux_capable_installer(self):
         with tempfile.TemporaryDirectory() as temporary:
             bundled, installer = self.runtime_pair(Path(temporary))

@@ -1514,11 +1514,29 @@ def install_transaction(root, manifest_path, name, port, sdk, options, camera=Fa
     return folder
 
 
+def host_runtime(runtime, recorded=None):
+    """Pick the runtime tree for this host, preferring the installer recorded at install time.
+
+    The recorded installer passed the same byte-for-byte firmware check when the
+    instance was installed; this installer is the fallback when it moved.
+    """
+    candidates = [Path(recorded)] if recorded and Path(recorded).is_dir() else []
+    candidates.append(REPO_ROOT)
+    error = None
+    for installer in candidates:
+        try:
+            return host_platform.select_runtime(runtime, installer)
+        except RuntimeError as failure:
+            error = failure
+    raise error
+
+
 def start(instance, headless=False, skip_oobe=False):
     root = instance['root']
     state = root / 'local/manager.json'
-    runtime = root / json.loads(state.read_text())['runtime'] if state.is_file() else REPO_ROOT
-    runtime = host_platform.select_runtime(runtime, REPO_ROOT)
+    saved = json.loads(state.read_text()) if state.is_file() else {}
+    runtime = root / saved['runtime'] if saved else REPO_ROOT
+    runtime = host_runtime(runtime, saved.get('host_runtime'))
     env = dict(os.environ, HYPEROS_AVD_WORKSPACE=str(root))
     for key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
         env.pop(key, None)
