@@ -1354,6 +1354,7 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         self.root = Path(self.temporary.name).resolve()
         self.state = self.root / 'state'
         self.proc = self.root / 'proc'
+        self.proc.mkdir()
         self.workspace = self.root / 'instance'
         self.avd = self.workspace / 'avd/Linux_Device.avd'
         self.avd.mkdir(parents=True)
@@ -1420,6 +1421,18 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         record = json.loads(next(self.state.glob('*.session.json')).read_text())
         self.assertEqual(record['pid'], 7003)
 
+    def test_second_avd_is_refused_below_24_gib_and_allowed_above(self):
+        self.fake_proc(8100, 1, ['/sdk/emulator/qemu/linux-aarch64/qemu-system-aarch64-headless',
+                                 '-avd', 'Other_Device', '-port', '5600'])
+        self.fake_proc(8101, 1, ['/usr/bin/python3', 'unrelated.py', '-avd', 'x'])
+        (self.proc / 'meminfo').write_text('MemTotal:       24115000 kB\n')
+        with self.assertRaisesRegex(RuntimeError, r'Other_Device \(PID 8100\).*No process was stopped'):
+            self.start(pid=7005)
+        self.assertEqual(self.popen_calls, [])
+        self.assertFalse(self.log.exists())
+        (self.proc / 'meminfo').write_text('MemTotal:       33554432 kB\n')
+        self.assertEqual(self.start(pid=7006).pid, 7006)
+
     def test_startup_exit_reports_the_log(self):
         with self.assertRaisesRegex(RuntimeError, 'exited during startup'):
             self.start(exit_code=1)
@@ -1443,6 +1456,7 @@ class LinuxSessionLaunchTests(unittest.TestCase):
                 patch.object(host_launch, 'run_control') as control, \
                 patch.object(host_launch_linux.subprocess, 'Popen', side_effect=self.popen(7010)) as popen, \
                 patch.object(host_launch_linux, 'process_start_time', return_value=11), \
+                patch.object(host_launch_linux, 'check_single_instance'), \
                 patch.object(host_launch_linux, 'STARTUP_GRACE', 0):
             result = host_launch.start(self.workspace, config, self.command, caller, self.log)
         control.assert_not_called()

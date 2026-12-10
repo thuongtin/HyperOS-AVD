@@ -77,6 +77,57 @@ def read_record(path):
     return record
 
 
+# AGENTS.md: hosts below 24 GiB of physical memory run one AVD at a time.
+CONCURRENT_MEMORY_LIMIT = 24 * 1024**3
+
+
+def physical_memory(proc=Path('/proc')):
+    try:
+        for line in (Path(proc) / 'meminfo').read_text().splitlines():
+            if line.startswith('MemTotal:'):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def running_emulators(proc=Path('/proc')):
+    """(pid, AVD name) of Emulator processes visible on this host."""
+    found = []
+    try:
+        entries = list(Path(proc).iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        command = process_command(entry.name, proc)
+        if not command:
+            continue
+        program = Path(command[0]).name
+        if not (program == 'emulator' or program.startswith('qemu-system-')) or '-avd' not in command:
+            continue
+        index = command.index('-avd')
+        found.append((int(entry.name), command[index + 1] if index + 1 < len(command) else '?'))
+    return sorted(found)
+
+
+def check_single_instance(name, proc=Path('/proc')):
+    """Refuse a second concurrent AVD on hosts below the memory limit; stop nothing.
+
+    This AVD itself is covered by its session record and port checks.
+    """
+    memory = physical_memory(proc)
+    if memory is not None and memory >= CONCURRENT_MEMORY_LIMIT:
+        return
+    others = [(pid, other) for pid, other in running_emulators(proc) if other != name]
+    if others:
+        listed = ', '.join(f'{name} (PID {pid})' for pid, name in others)
+        raise RuntimeError('Another Emulator is already running: ' + listed + '. Hosts with less than '
+                           '24 GiB of memory run one AVD at a time; shut it down first. '
+                           'No process was stopped.')
+
+
 def archive_log(log):
     """Keep the previous log, including a macOS-created bridge link, as history."""
     if not log.exists() and not log.is_symlink():
@@ -107,6 +158,7 @@ def start(directory, root, name, port, avd, executable, command, environment, lo
         if record_active(previous, proc):
             raise RuntimeError(f"This Emulator is already running (PID {previous['pid']}); "
                                'no process was stopped.')
+    check_single_instance(name, proc)
     archive_log(log)
     descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'ab') as output:
