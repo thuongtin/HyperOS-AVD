@@ -39,19 +39,23 @@ TUNE_COMMANDS = ['/data/adb/ksu/bin/resetprop -n ro.hw_timeout_multiplier 30',
                  '/data/adb/ksu/bin/resetprop -n pm.dexopt.boot-after-mainline-update skip',
                  '/data/adb/ksu/bin/resetprop -n persist.sys.disable_rescue true']
 PAUSE_COMMANDS = ['stop hypsys_system', host_platform.boot_monitor_restore()]
+FRAMEWORK_QUERY = 'service check activity; service check package; service check settings'
 
 
 class LaunchBootMigrationTests(unittest.TestCase):
 
     def initialize(self, supported=True, failure=None, slow_polls=0, software_emulation=False,
-                   setup_failures=0, uptimes=(), native_failures=0):
+                   setup_failures=0, uptimes=(), native_failures=0, framework_failures=0,
+                   frameworks=()):
         order = []
         config = {'name': 'Any_Renamed_AVD', 'port': 5590}
         slow = [slow_polls]
         monitor = {'state': 'running', 'multiplier': ''}
         failures = [setup_failures]
         native_left = [native_failures]
+        framework_left = [framework_failures]
         clock = iter(uptimes)
+        pids = iter(frameworks)
 
         def adb(_config, *arguments, **_kwargs):
             command = arguments[-1]
@@ -70,7 +74,13 @@ class LaunchBootMigrationTests(unittest.TestCase):
                 return Mock(returncode=255, stdout='', stderr='device offline')
             if command == STATE_QUERY:
                 tuned = '30\nskip\nskip\ntrue' if monitor['multiplier'] else '\nverify\nverify\n'
-                return Mock(returncode=0, stdout=f"{monitor['state']}\n\n{tuned}\n", stderr='')
+                booted = '1' if monitor.get('booted') else ''
+                return Mock(returncode=0, stdout=f"{monitor['state']}\n{booted}\n{tuned}\n", stderr='')
+            if command == 'pidof system_server':
+                return Mock(returncode=0, stdout=next(pids, '4242') + '\n', stderr='')
+            if command == FRAMEWORK_QUERY:
+                found = '\n'.join(f'Service {name}: found' for name in ('activity', 'package', 'settings'))
+                return Mock(returncode=0, stdout=found + '\n', stderr='')
             if command == 'su -W -c ' + shlex.quote('; '.join(TUNE_COMMANDS + PAUSE_COMMANDS)):
                 order.append('hold')
                 monitor.update(state='stopped', multiplier='30')
@@ -115,6 +125,11 @@ class LaunchBootMigrationTests(unittest.TestCase):
                 native_left[0] -= 1
                 monitor.update(state='running', multiplier='')  # the guest rebooted
                 raise RuntimeError('Flutter overlay command failed: adb: device offline')
+            if framework_left[0]:
+                framework_left[0] -= 1
+                monitor['booted'] = True  # sys.boot_completed survives a system_server restart
+                raise RuntimeError('Flutter overlay command failed: cmd: Failure calling service settings: '
+                                   'Broken pipe (32)')
 
         def lifecycle(_config):
             order.append('lifecycle')
@@ -212,6 +227,40 @@ class LaunchBootMigrationTests(unittest.TestCase):
             with self.subTest(options=options), patch.object(launch.time, 'sleep'), \
                     self.assertRaisesRegex(RuntimeError, 'device offline'):
                 self.initialize(**options)
+
+    def test_software_emulation_framework_restart_during_setup_waits_for_android_and_reruns(self):
+        setup = ['kernel', 'uninstall', 'lifecycle', 'native']
+        with patch.object(launch.time, 'sleep'):
+            # The kernel keeps running; only system_server changed PID.
+            order, output, calls, _ = self.initialize(
+                software_emulation=True, framework_failures=1,
+                uptimes=(900.0, 7200.0, 7300.0, 7400.0, 7500.0), frameworks=('4242', '5151', '5151'))
+        # The new system_server gets the preload wait again; boot is already
+        # complete, so BootMonitor is not paused a second time.
+        self.assertEqual(order, ['hold', 'preload', 'release', *setup, 'preload', *setup])
+        self.assertIn('continuing when Android is ready again', output)
+        self.assertIn('HyperOS is ready', output)
+        self.assertGreaterEqual(sum(FRAMEWORK_QUERY in str(call) for call in calls), 2)
+        with patch.object(launch.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'Broken pipe'):
+            # Same system_server and kernel: the failure is real.
+            self.initialize(software_emulation=True, framework_failures=1,
+                            uptimes=(900.0, 7200.0, 7300.0), frameworks=('4242', '4242'))
+
+    def test_framework_wait_needs_every_setup_service_and_a_deadline(self):
+        missing = Mock(returncode=0, stdout='Service activity: found\nService package: found\n'
+                                            'Service settings: not found\n', stderr='')
+        ready = Mock(returncode=0, stdout='Service activity: found\nService package: found\n'
+                                          'Service settings: found\n', stderr='')
+        with patch.object(launch, 'extend_zygote_preload', side_effect=lambda c, p, **_: '5151') as preload, \
+                patch.object(launch, 'adb', side_effect=[missing, ready]) as transport, \
+                patch.object(launch.time, 'sleep'):
+            launch.wait_for_framework({'port': 5590}, launch.time.monotonic() + 60, 60)
+        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(preload.call_args_list[1].args[1], '5151')
+        with patch.object(launch, 'extend_zygote_preload', return_value=None), \
+                patch.object(launch, 'adb', return_value=missing), patch.object(launch.time, 'sleep'), \
+                self.assertRaisesRegex(RuntimeError, 'did not become ready'):
+            launch.wait_for_framework({'port': 5590}, launch.time.monotonic() - 1, 60)
 
     def test_setup_failure_without_reboot_stays_fatal(self):
         with self.assertRaisesRegex(RuntimeError, 'validation failed'):

@@ -19,6 +19,8 @@ VULKAN_BASE_FEATURES = 'VulkanBatchedDescriptorSetUpdate'
 GUARD_INTERVAL = 60
 # Guest restarts tolerated during software-emulation post-boot setup.
 SETUP_RESTARTS = 2
+# Framework services the post-boot setup calls through adb shell.
+FRAMEWORK_SERVICES = ('activity', 'package', 'settings')
 
 
 def is_os4():
@@ -268,14 +270,27 @@ def prepare_root(config, software_emulation=False):
     return manager_apk, result, held
 
 
-def restarted_since(config, started):
-    """True when the guest kernel restarted after ``started`` uptime seconds.
+def framework_pid(config):
+    """PID of the running system_server, or None while it is absent or unreachable."""
+    try:
+        result = adb(config, 'shell', 'pidof system_server', capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return None
+    pid = result.stdout.strip() if result.returncode == 0 else ''
+    return pid if pid.isdigit() else None
+
+
+def restarted_since(config, started, framework=None):
+    """True when the guest kernel restarted after ``started`` uptime seconds,
+    or, when ``framework`` is given, system_server is no longer that PID.
 
     An unreachable guest counts as restarting; the next boot wait still has
     its own deadline if it never returns.
     """
     now = guest_uptime(config)
-    return started is not None and (now is None or now < started)
+    if started is not None and (now is None or now < started):
+        return True
+    return framework is not None and framework_pid(config) != framework
 
 
 def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software_emulation=False):
@@ -283,18 +298,43 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
     while True:
         manager_apk, result = boot(config, wait, software_emulation)
         started = guest_uptime(config) if software_emulation else None
+        framework = framework_pid(config) if software_emulation else None
         try:
             return setup(config, manager_apk, result, bypass_oobe, rotate_window)
         except (RuntimeError, OSError, subprocess.SubprocessError):
             # Post-boot setup can run for hours under software emulation. A
-            # guest restart in that window must not leave the next boot
-            # unguarded; every setup step is safe to repeat on a later boot.
+            # guest or framework restart in that window must not end the
+            # launch or leave the next boot unguarded; every setup step is
+            # safe to repeat. A fully loaded guest can trip the fixed 10-minute
+            # PackageManager watchdog, which restarts only system_server.
             # An unreadable uptime right after boot already means the guest
             # was going away, so it cannot prove the failure was local.
-            if not restarts or not (started is None or restarted_since(config, started)):
+            if not restarts or not (started is None or restarted_since(config, started, framework)):
                 raise
             restarts -= 1
-            print('The guest restarted during post-boot setup; continuing on the next boot.', flush=True)
+            print('The guest restarted during post-boot setup; continuing when Android is ready again.',
+                  flush=True)
+
+
+def wait_for_framework(config, deadline, wait, preloading=None):
+    """Software emulation: wait until system_server publishes the services setup uses.
+
+    sys.boot_completed stays 1 when only system_server restarts, so it cannot
+    tell that the framework is back. The new process also needs the longer
+    zygote preload wait before its WebView zygote starts.
+    """
+    query = '; '.join(f'service check {name}' for name in FRAMEWORK_SERVICES)
+    while time.monotonic() < deadline:
+        preloading = extend_zygote_preload(config, preloading, deadline=deadline)
+        try:
+            state = adb(config, 'shell', query, capture_output=True, text=True, timeout=30, deadline=deadline)
+            if state.returncode == 0 and state.stdout.count(': found') == len(FRAMEWORK_SERVICES):
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(10)
+    raise RuntimeError(f'Android services did not become ready within {wait // 60} minutes. '
+                       'Inspect logs/emulator-current.log.')
 
 
 def boot(config, wait, software_emulation):
@@ -338,6 +378,8 @@ def boot(config, wait, software_emulation):
                            'Inspect logs/emulator-current.log.')
     if held:
         release_boot_monitor(config)
+    if software_emulation:
+        wait_for_framework(config, deadline, wait, preloading)
     return manager_apk, result
 
 
