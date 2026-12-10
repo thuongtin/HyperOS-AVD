@@ -3,11 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
-import shutil
 import socket
 import subprocess
+import time
 import urllib.request
+import host_platform
 from https_transport import secure_urlretrieve
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -36,19 +36,22 @@ def sha256(path):
 
 
 def host_check():
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise RuntimeError('This release supports Apple Silicon macOS only.')
+    """Accept Apple Silicon macOS and Linux arm64; return the host identity."""
+    host = host_platform.current()
+    host_platform.private_umask()
+    return host
 
 
 def sdk_path(explicit=None):
+    host = host_platform.current()
     candidates = [explicit, os.environ.get('ANDROID_SDK_ROOT'), os.environ.get('ANDROID_HOME'),
-                  Path.home() / 'Library/Android/sdk']
+                  *host_platform.default_sdk_paths(host)]
     for candidate in candidates:
         if candidate:
             path = Path(candidate).expanduser().resolve()
             if (path / 'emulator/emulator').is_file() and (path / 'platform-tools/adb').is_file():
                 return path
-    raise RuntimeError('Install Android Studio Emulator and Platform-Tools, or set ANDROID_SDK_ROOT.')
+    raise RuntimeError(host_platform.sdk_hint(host))
 
 
 def avd_home():
@@ -59,7 +62,8 @@ def avd_home():
 
 
 def tool(name, formula):
-    found = shutil.which(name)
+    host = host_platform.current()
+    found = host_platform.which(name, host)
     if found:
         return found
     for prefix in (Path('/opt/homebrew'), Path('/usr/local')):
@@ -67,7 +71,7 @@ def tool(name, formula):
             path = prefix / 'opt' / formula / directory / name
             if path.is_file():
                 return str(path)
-    raise RuntimeError(f'Missing {name}. Install it with: brew install {formula}')
+    raise RuntimeError(f'Missing {name}. ' + host_platform.install_hint(host, formula))
 
 
 def port_free(port):
@@ -120,7 +124,16 @@ def runtime():
     return {'sdk': str(sdk_path()), 'name': DEFAULT_NAME, 'port': DEFAULT_PORT}
 
 
-def adb(config, *arguments, **kwargs):
+def adb(config, *arguments, deadline=None, **kwargs):
     # There is deliberately no global server reset or implicit device selection.
+    if kwargs.get('timeout') is not None:
+        # Software CPU emulation answers each guest command far more slowly.
+        kwargs['timeout'] = kwargs['timeout'] * host_platform.timeout_scale()
+        if deadline is not None:
+            # A boot wait's own deadline still bounds each scaled poll.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(['adb', *arguments], 0)
+            kwargs['timeout'] = min(kwargs['timeout'], remaining)
     return subprocess.run([str(Path(config['sdk']) / 'platform-tools/adb'),
                            '-s', f"emulator-{config['port']}", *arguments], **kwargs)

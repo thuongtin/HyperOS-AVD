@@ -1,4 +1,4 @@
-"""Start an owned Emulator in the macOS GUI launchd domain, outside its caller."""
+"""Start an owned Emulator outside its caller: a macOS GUI launchd job, or a Linux session."""
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import plistlib
 import pwd
 import re
@@ -139,11 +138,20 @@ class LaunchResult:
     service: str
 
 
-def selected_environment(environment):
+# A Linux Emulator window and its audio connect through the caller's desktop
+# session. These are never persisted; macOS launchd jobs do not receive them.
+LINUX_SESSION_KEYS = frozenset({
+    'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE',
+    'PULSE_SERVER', 'PIPEWIRE_REMOTE',
+})
+
+
+def selected_environment(environment, session_keys=frozenset()):
     """Persist only host rendering/Android settings, excluding caller credentials."""
     selected = {}
     for key, value in environment.items():
-        if key not in ENVIRONMENT_KEYS and not re.fullmatch(r'MVK_CONFIG_[A-Z0-9_]+', key):
+        if (key not in ENVIRONMENT_KEYS and key not in session_keys
+                and not re.fullmatch(r'MVK_CONFIG_[A-Z0-9_]+', key)):
             continue
         if not isinstance(value, str) or '\0' in value:
             raise RuntimeError('Invalid Emulator environment value: ' + key)
@@ -169,11 +177,49 @@ def job_directory():
     info = home.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise RuntimeError('The current GUI user has no safely owned home directory.')
+    import host_platform
+    if host_platform.current() == host_platform.LINUX:
+        # XDG state directory; the 'launchd' leaf keeps sibling caches identical.
+        directory = home
+        for component in ('.local', 'state'):
+            directory = directory / component
+            shared_ancestor(directory)
+        for component in ('HyperOS-AVD', 'launchd'):
+            directory = directory / component
+            owned_directory(directory, private=True)
+        return directory
     directory = home
     for component in ('Library', 'Application Support', 'HyperOS-AVD', 'launchd'):
         directory = directory / component
         owned_directory(directory, private=component in ('HyperOS-AVD', 'launchd'))
     return directory
+
+
+def user_private_group(gid):
+    """True for the user's own primary group when nobody else belongs to it."""
+    import grp
+    account = pwd.getpwuid(os.getuid())
+    try:
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return gid == account.pw_gid and group.gr_name == account.pw_name and not group.gr_mem
+
+
+def shared_ancestor(path):
+    """Accept a Linux XDG parent created under umask 002 by other user programs.
+
+    Such directories are group-writable only for the user-private group; any
+    other group or world write access is still refused. The HyperOS-AVD leaves
+    below remain private 0700 directories.
+    """
+    if path.is_symlink():
+        raise RuntimeError('Refused an aliased host launch directory: ' + str(path))
+    path.mkdir(mode=0o755, exist_ok=True)
+    info = path.stat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o002
+            or (info.st_mode & 0o020 and not user_private_group(info.st_gid))):
+        raise RuntimeError('Refused an unowned or writable host launch directory: ' + str(path))
 
 
 def owned_file(path):
@@ -744,11 +790,8 @@ def prepare_log(log, host_log, previous_host_log=None):
     log.symlink_to(host_log)
 
 
-def start(root, config, command, environment, log):
-    """Never kill a running/foreign job, restart on failure, or inherit the caller's coalition."""
-    if platform.system() != 'Darwin':
-        raise RuntimeError('Detached Emulator launch requires a macOS GUI session.')
-    selected = selected_environment(environment)
+def validate_request(root, config, command, log):
+    """Bind the command, AVD and log to this workspace before any host action."""
     root = Path(root).resolve()
     name, port = config.get('name'), config.get('port')
     if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', name)
@@ -770,6 +813,19 @@ def start(root, config, command, environment, log):
     log = Path(log)
     if log.parent != root / 'logs' or log.name != 'emulator-current.log':
         raise RuntimeError('Emulator log must belong to this workspace.')
+    return root, name, port, executable, avd, log
+
+
+def start(root, config, command, environment, log):
+    """Never kill a running/foreign job, restart on failure, or inherit the caller's coalition."""
+    import host_platform
+    try:
+        host = host_platform.current()
+    except RuntimeError as error:
+        raise RuntimeError('Detached Emulator launch requires a macOS GUI session or a Linux arm64 host.') from error
+    selected = selected_environment(environment, LINUX_SESSION_KEYS if host == host_platform.LINUX
+                                    else frozenset())
+    root, name, port, executable, avd, log = validate_request(root, config, command, log)
     owned_directory(root / 'logs')
     directory = job_directory()
     owned_directory(directory, private=True)
@@ -791,6 +847,11 @@ def start(root, config, command, environment, log):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError('Another owned Emulator launch is already being prepared.') from error
+        if host == host_platform.LINUX:
+            # The same lock serializes reading the session record, checking the
+            # process and publishing the new record.
+            from host_launch_linux import start as start_session
+            return start_session(directory, root, name, port, avd, executable, command, selected, log)
         previous_host_log = previous_log(log, host_log, identity, directory)
         session = run_control('print', domain)
         if session.returncode:

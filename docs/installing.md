@@ -2,7 +2,7 @@
 
 ## 环境要求
 
-- **硬件与系统**：Apple Silicon Mac（M 系列芯片）、macOS、Python 3
+- **硬件与系统**：Apple Silicon Mac（M 系列芯片）、macOS、Python 3。Linux arm64（aarch64）主机的准备步骤见 [Linux arm64 指南](linux-arm64.md)
 - **开发依赖**：Android Studio SDK 的 Emulator 与 Platform-Tools
 - **分区工具**：新建或扩容用户数据分区需要 `e2fsprogs` 工具，安装器在修改磁盘前会自动检查该依赖：
   ```sh

@@ -23,6 +23,11 @@ class ManagerTests(unittest.TestCase):
         dependencies = patch('userdata_resize.check_dependencies', return_value={})
         self.dependencies = dependencies.start()
         self.addCleanup(dependencies.stop)
+        # These fixtures model the release runtime handoff on macOS; Linux
+        # runtime selection is covered by test_host_launch.HostPlatformTests.
+        host = patch('host_platform.current', return_value='macos-arm64')
+        host.start()
+        self.addCleanup(host.stop)
 
     def bundle(self, directory, version='v0.2.1-test', bad=False, variant='os4-official'):
         if variant == 'os4-pad' and version == 'v0.2.1-test':
@@ -371,6 +376,10 @@ class ManagerTests(unittest.TestCase):
                 state = json.loads((root / 'local/manager.json').read_text())
                 self.assertEqual(state['runtime'], 'versions/' + state['version'] + '/runtime')
                 self.assertTrue((root / 'Start.command').is_file())
+                portable = (root / 'Start.sh').read_text()
+                self.assertTrue(portable.startswith('#!/bin/sh\n'))
+                self.assertEqual(portable.split("<<'PYTHON'\n", 1)[1],
+                                 (root / 'Start.command').read_text().split("<<'PYTHON'\n", 1)[1])
 
     def test_failed_fresh_userdata_growth_retains_failed_copy_and_can_be_retried(self):
         with tempfile.TemporaryDirectory() as d:

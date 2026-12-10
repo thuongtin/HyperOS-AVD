@@ -61,6 +61,19 @@ def r3_manifest(value):
     result['compatibility'].update(minimum_installer='1.2.0', runtime_in_bundle=True, upgrade_from=[R2], module_upgrade_preflight=manage.MODULE_UPGRADE_PREFLIGHT)
     return result
 
+HOST = patch('host_platform.current', return_value='macos-arm64')
+
+
+def setUpModule():
+    # Upgrade fixtures assert the macOS helper-boot command; Linux options are
+    # covered by test_host_launch.HostPlatformTests.
+    HOST.start()
+
+
+def tearDownModule():
+    HOST.stop()
+
+
 class PhoneUpgradeTests(unittest.TestCase):
 
     def test_registered_new_source_requires_the_full_forward_manifest_contract(self):

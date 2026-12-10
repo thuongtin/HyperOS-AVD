@@ -26,6 +26,13 @@ import setup
 
 
 class BundleRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        # The verified handoff contract is exercised as on macOS; Linux runtime
+        # selection is covered by test_host_launch.HostPlatformTests.
+        host = patch('host_platform.current', return_value='macos-arm64')
+        host.start()
+        self.addCleanup(host.stop)
+
     def test_optional_clone_uses_new_independent_files_and_cleans_only_failed_output(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -728,7 +735,7 @@ Path(a.report).write_text(json.dumps({'schema': 1, 'protocol': r['protocol'], 'b
             self.assertFalse(list((target / 'runtime').rglob('*.pyc')))
 
     def test_normal_start_and_wrapper_ignore_poisoned_cache_and_write_no_runtime_bytecode(self):
-        for wrapper in (False, True):
+        for wrapper in (False, 'zsh', 'sh'):
             with self.subTest(wrapper=wrapper), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory); scripts = root / 'versions/test/runtime/scripts'
                 scripts.mkdir(parents=True); (root / 'local').mkdir()
@@ -747,7 +754,8 @@ Path(a.report).write_text(json.dumps({'schema': 1, 'protocol': r['protocol'], 'b
                     f"Path({str(observed)!r}).write_text(common.VALUE)\n")
                 if wrapper:
                     manage.wrapper(root)
-                    subprocess.run(['zsh', str(root / 'Start.command')], env=env, check=True)
+                    launcher = 'Start.command' if wrapper == 'zsh' else 'Start.sh'
+                    subprocess.run([wrapper, str(root / launcher)], env=env, check=True)
                 else:
                     manage.start({'root': root}, headless=True, skip_oobe=True)
                 self.assertEqual(observed.read_text(), 'verified source')

@@ -1129,7 +1129,7 @@ class HostAdbTests(unittest.TestCase):
             exec(compile(source, str(executable), 'exec'), {})
         forwarded.assert_called_once_with(str(self.original), [str(self.original), *self.command()])
 
-@unittest.skipUnless(sys.platform == 'darwin', 'Native exclusive rename is a macOS API.')
+@unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'Native exclusive rename needs macOS renamex_np or Linux renameat2.')
 class NativePublicationTests(unittest.TestCase):
 
     def test_exclusive_directory_publication_preserves_even_an_empty_racing_destination(self):

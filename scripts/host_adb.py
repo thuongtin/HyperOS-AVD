@@ -77,12 +77,22 @@ def _publish_directory(source, destination):
     import ctypes
     library = ctypes.CDLL(None, use_errno=True)
     rename = getattr(library, 'renamex_np', None)
-    if rename is None:
-        raise RuntimeError('Atomic SDK ADB adapter publication requires macOS renamex_np.')
-    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    # macOS RENAME_EXCL fails even when a racing destination is an empty folder.
-    if rename(os.fsencode(source), os.fsencode(destination), 0x4):
+    if rename is not None:
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        # macOS RENAME_EXCL fails even when a racing destination is an empty folder.
+        result = rename(os.fsencode(source), os.fsencode(destination), 0x4)
+    else:
+        rename = getattr(library, 'renameat2', None)
+        if rename is None:
+            raise RuntimeError('Atomic SDK ADB adapter publication requires macOS renamex_np '
+                               'or Linux renameat2.')
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        # Linux RENAME_NOREPLACE has the same empty-destination guarantee.
+        at_cwd, no_replace = -100, 0x1
+        result = rename(at_cwd, os.fsencode(source), at_cwd, os.fsencode(destination), no_replace)
+    if result:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination))
 

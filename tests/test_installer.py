@@ -543,11 +543,28 @@ class InstallerReleaseTests(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(data).hexdigest(), item['sha256'])
                     self.assertFalse(any((part in name.split('/') for part in ('images', 'avd', 'backups', 'local'))))
                 self.assertTrue(archive.getinfo('HyperOS-AVD/Install.command').external_attr >> 16 & 73)
+                self.assertTrue(archive.getinfo('HyperOS-AVD/Install-Linux.sh').external_attr >> 16 & 73)
+                # installing.md and the Linux SDK hint point at this guide.
+                self.assertIn('docs/linux-arm64.md', metadata['files'])
+                archive.getinfo('HyperOS-AVD/docs/linux-arm64.md')
+                names = [info.filename for info in archive.infolist()]
+                self.assertEqual(len({name.casefold() for name in names}), len(names))
                 self.assertEqual(json.loads(archive.read('HyperOS-AVD/installer.json'))['type'], 'installer')
+            self.assertIn('linux-arm64', metadata['platforms'])
+            self.assertEqual(metadata['platform'], 'macos-arm64')
             self.assertTrue((out / 'SHA256SUMS').is_file())
             self.assertTrue((out / 'install.sh').stat().st_mode & 73)
             self.assertEqual(hashlib.sha256((out / 'install.sh').read_bytes()).hexdigest(), metadata['bootstrap']['sha256'])
             self.assertFalse((out / 'manifest.json').exists())
+
+    def test_package_paths_stay_distinct_on_case_insensitive_volumes(self):
+        from package_release import require_case_unique, runtime_files
+        names = list(runtime_files())
+        self.assertIn('install.sh', names)
+        self.assertIn('Install-Linux.sh', names)
+        self.assertEqual(require_case_unique(names), names)
+        with self.assertRaisesRegex(RuntimeError, 'only by case'):
+            require_case_unique(['install.sh', 'Install.sh'])
 
 if __name__ == '__main__':
     unittest.main()

@@ -26,6 +26,7 @@ import common
 import setup
 from https_transport import secure_urlopen
 from common import REPO_ROOT, avd_home, host_check, port_free, sdk_path, sha256
+import host_platform
 
 VERSION = '1.3.1'
 MODULE_UPGRADE_PREFLIGHT = 'phone-owned-module-guards-v1'
@@ -459,10 +460,10 @@ def lock(root):
 
 
 def clone(source, target):
-    """Use APFS clones where possible; copy across volumes as a fallback."""
+    """Use APFS/reflink clones where possible; copy across volumes as a fallback."""
     source, target = Path(source), Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(['cp', '-c', '-p', str(source), str(target)], capture_output=True)
+    result = subprocess.run(host_platform.copy_command(host_check(), source, target), capture_output=True)
     if result.returncode:
         shutil.copy2(source, target)
     return target
@@ -478,7 +479,7 @@ def backup(root, name):
     for path in (folder / 'avd').rglob('*') if (folder / 'avd').exists() else ():
         if path.is_file() and not path.is_symlink() and ('userdata' in path.name or 'encryption' in path.name):
             hashes[path.relative_to(folder).as_posix()] = sha256(path)
-    for source in (root / 'local', root / 'Start.command'):
+    for source in (root / 'local', root / 'Start.command', root / 'Start.sh'):
         if source.is_dir():
             shutil.copytree(source, folder / 'local', ignore=shutil.ignore_patterns('.manager.lock'), copy_function=clone)
         elif source.is_file():
@@ -543,7 +544,20 @@ def storage_boot_metadata(root, folder):
     return metadata
 
 
+def single_instance():
+    """Helper boots follow the same one-AVD rule as normal Linux launches."""
+    if host_check() == host_platform.LINUX:
+        from host_launch_linux import check_single_instance
+        check_single_instance()
+
+
 def prepare_storage(root, name, port, sdk, gib, folder):
+    """Guest-scoped storage repair, with the host's guest command timeout scale."""
+    with host_platform.guest_timeout_scale(host_platform.acceleration(host_check())[0]):
+        return _prepare_storage(root, name, port, sdk, gib, folder)
+
+
+def _prepare_storage(root, name, port, sdk, gib, folder):
     """Repair legacy encrypted capacity only through the owned decrypted guest."""
     root, sdk, folder = Path(root), Path(sdk), Path(folder)
     validate_name(name)
@@ -568,36 +582,47 @@ def prepare_storage(root, name, port, sdk, gib, folder):
     config = {**saved, 'sdk': str(sdk), 'userdata_capacity_token': result['userdata_capacity_token']}
     command = [str(sdk / 'emulator/emulator'), '-avd', name, '-sysdir', str(root / 'images'),
                '-port', str(port), '-no-window', '-no-snapshot-load', '-no-snapshot-save',
-               '-accel', 'on', '-gpu', 'host', '-memory', current.get('hw.ramSize', '4096'),
-               '-cores', current.get('hw.cpu.ncore', '2'), '-crash-report-mode', 'never']
+               '-memory', current.get('hw.ramSize', '4096'), '-cores', current.get('hw.cpu.ncore', '2'),
+               *host_platform.headless_options(host_check(), sdk)]
     from launch import vulkan_features
     from rear_display_config import runtime_options
     command += vulkan_features(manifest.get('build', {}))
     command += runtime_options(manifest.get('build', {}))
+    command += host_platform.closing_options(host_check())
     say('正在检查加密用户分区的实际容量；完整备份已保存。',
         'Checking the decrypted userdata filesystem; a full backup is saved.')
     log = folder / 'storage-repair-emulator.log'
     process, validated_guest, record = None, False, None
+    software = host_platform.software_emulation(host_platform.acceleration(host_check())[0])
+    next_guard, preloading = 0.0, None
     try:
+        single_instance()
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                        start_new_session=True)
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + host_platform.boot_timeout(host_platform.acceleration(host_check())[0])
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError('Storage repair emulator exited; inspect ' + str(log))
             try:
-                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10)
+                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10,
+                                   deadline=deadline)
                 if 'unauthorized' in state.stderr:
                     raise RuntimeError('Authorize this AVD computer connection before retrying storage repair.')
                 if state.returncode == 0 and state.stdout.strip() == 'device':
                     identity = common.adb(config, 'emu', 'avd', 'name', capture_output=True,
-                                          text=True, check=True, timeout=15)
+                                          text=True, check=True, timeout=15, deadline=deadline)
                     if identity.stdout.splitlines()[:1] != [name]:
                         raise RuntimeError('Storage repair connected to a different AVD.')
                     validated_guest = True
+                    if software and time.monotonic() >= next_guard:
+                        # Same slow-boot protection as a normal TCG launch.
+                        from launch import GUARD_INTERVAL, extend_zygote_preload, guard_slow_boot
+                        guard_slow_boot(config, deadline=deadline)
+                        preloading = extend_zygote_preload(config, preloading, deadline=deadline)
+                        next_guard = time.monotonic() + GUARD_INTERVAL
                     boot = common.adb(config, 'shell', 'getprop sys.boot_completed',
-                                      capture_output=True, text=True, timeout=15)
+                                      capture_output=True, text=True, timeout=15, deadline=deadline)
                     if boot.returncode == 0 and boot.stdout.strip() == '1':
                         break
             except subprocess.TimeoutExpired:
@@ -1015,6 +1040,12 @@ def audit_firmware_modules(config, old, workspace, *, guarded_ids=()):
 
 
 def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, legacy):
+    """Previous-firmware module gate, with the host's guest command timeout scale."""
+    with host_platform.guest_timeout_scale(host_platform.acceleration(host_check())[0]):
+        return _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile, legacy=legacy)
+
+
+def _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile, *, legacy):
     """Run the verified old image only inside the existing backup transaction."""
     # Never execute modified old firmware/tool inputs as an upgrade helper.
     required = {'images/system.img', 'images/kernel-ranchu', 'images/ramdisk.img',
@@ -1035,27 +1066,30 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
     current = properties(root / 'avd' / (name + '.avd') / 'config.ini')
     command = [str(sdk / 'emulator/emulator'), '-avd', name, '-sysdir', str(root / 'images'),
                '-port', str(port), '-no-window', '-no-snapshot-load', '-no-snapshot-save',
-               '-accel', 'on', '-gpu', 'host', '-memory', current.get('hw.ramSize', '6144'),
-               '-cores', current.get('hw.cpu.ncore', '4'), '-crash-report-mode', 'never']
+               '-memory', current.get('hw.ramSize', '6144'), '-cores', current.get('hw.cpu.ncore', '4'),
+               *host_platform.headless_options(host_check(), sdk)]
     if not legacy:
         from launch import vulkan_features
         from rear_display_config import runtime_options
         command += vulkan_features(old.get('build', {}))
         command += runtime_options(old.get('build', {}))
+    command += host_platform.closing_options(host_check())
     say('正在启动升级前镜像，隔离旧补丁；完整用户数据备份已保存。',
         'Starting the previous firmware to gate old patches; full userdata backup is saved.')
     log = folder / 'module-upgrade-emulator.log'
     process = None
     validated_guest = False
     try:
+        single_instance()
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + host_platform.boot_timeout(host_platform.acceleration(host_check())[0])
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError('Previous firmware staging emulator exited; inspect ' + str(log))
             try:
-                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10)
+                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10,
+                                   deadline=deadline)
             except subprocess.TimeoutExpired:
                 continue
             if 'unauthorized' in state.stderr:
@@ -1069,6 +1103,11 @@ def _stage_module_upgrade(root, old, new, name, port, sdk, folder, profile, *, l
         if avd.stdout.splitlines()[:1] != [name]:
             raise RuntimeError('Upgrade staging connected to a different AVD.')
         validated_guest = True
+        if host_platform.software_emulation(host_platform.acceleration(host_check())[0]):
+            # The previous firmware's module audit runs while that guest boots.
+            from launch import extend_zygote_preload, guard_slow_boot
+            guard_slow_boot(config)
+            extend_zygote_preload(config)
         validate_upgrade_guest(config, profile['incremental'])
         guarded = []
         if legacy or profile['hyperos'] == '4.0.17.0.XFRCNXM':
@@ -1137,24 +1176,42 @@ def point(root, target):
         temporary.replace(path)
 
 
-def wrapper(root):
-    file = root / 'Start.command'
-    file.write_text('''#!/bin/zsh
-cd "${0:A:h}" || exit 1
-exec python3 - "$PWD" <<'PYTHON'
-import json, os, pathlib, subprocess, sys, tempfile
+START_PYTHON = '''import json, os, pathlib, subprocess, sys, tempfile
 root = pathlib.Path(sys.argv[1])
 state = json.loads((root / 'local/manager.json').read_text())
+runtime = root / state['runtime']
+if not (runtime / 'scripts/host_platform.py').is_file() and state.get('host_runtime'):
+    # A release runtime without Linux support runs through the installer's
+    # host layer only while all firmware-side files stay byte-identical.
+    sys.path.insert(0, str(pathlib.Path(state['host_runtime']) / 'scripts'))
+    import host_platform
+    runtime = host_platform.select_runtime(runtime, state['host_runtime'])
 env = dict(os.environ, HYPEROS_AVD_WORKSPACE=str(root))
 for name in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
     env.pop(name, None)
 with tempfile.TemporaryDirectory(prefix='python-launch-', dir=root / 'local') as cache:
     env['PYTHONPYCACHEPREFIX'] = cache
-    result = subprocess.call([sys.executable, '-B', str(root / state['runtime'] / 'scripts/launch.py')], env=env)
+    result = subprocess.call([sys.executable, '-B', str(runtime / 'scripts/launch.py'), *sys.argv[2:]], env=env)
 raise SystemExit(result)
-PYTHON
+'''
+
+
+def wrapper(root):
+    """Write the instance launchers: Start.command (macOS zsh) and Start.sh (POSIX sh)."""
+    file = root / 'Start.command'
+    file.write_text('''#!/bin/zsh
+cd "${0:A:h}" || exit 1
+exec python3 - "$PWD" <<'PYTHON'
+''' + START_PYTHON + '''PYTHON
 ''')
     file.chmod(0o755)
+    portable = root / 'Start.sh'
+    portable.write_text('''#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec python3 - "$PWD" "$@" <<'PYTHON'
+''' + START_PYTHON + '''PYTHON
+''')
+    portable.chmod(0o755)
 
 
 def restore(root, folder):
@@ -1212,10 +1269,11 @@ def restore(root, folder):
         clone(folder / 'registry.ini', registry)
     elif registry.exists():
         registry.unlink()
-    if (folder / 'Start.command').exists():
-        clone(folder / 'Start.command', root / 'Start.command')
-    else:
-        (root / 'Start.command').unlink(missing_ok=True)
+    for launcher in ('Start.command', 'Start.sh'):
+        if (folder / launcher).exists():
+            clone(folder / launcher, root / launcher)
+        else:
+            (root / launcher).unlink(missing_ok=True)
     (root / 'local/upgrade-pending.json').unlink(missing_ok=True)
     say('已恢复升级前的镜像、配置和用户数据。', 'Previous firmware, configuration and userdata restored.')
 
@@ -1254,8 +1312,12 @@ def switch(root, target, manifest, name, port, sdk, options, folder, camera=Fals
             clone(root / 'images/userdata.img', userdata)
             resize(sdk, data, capacity)
         runtime = target / 'runtime' if (target / 'runtime/scripts/launch.py').is_file() else REPO_ROOT
-        json_write(root / 'local/manager.json', {'schema': 1, 'version': manifest['version'],
-            'runtime': os.path.relpath(runtime, root), 'backup': str(folder)})
+        state = {'schema': 1, 'version': manifest['version'],
+                 'runtime': os.path.relpath(runtime, root), 'backup': str(folder)}
+        installer = host_platform.overlay_installer(runtime, REPO_ROOT)
+        if installer is not None:
+            state['host_runtime'] = installer
+        json_write(root / 'local/manager.json', state)
         wrapper(root)
         (root / 'local/upgrade-pending.json').unlink()
     except BaseException:
@@ -1364,7 +1426,11 @@ def install_via_runtime(root, manifest_path, manifest, name, port, sdk, options,
         env['PYTHONPYCACHEPREFIX'] = str(temporary / 'bytecode')
         env['HYPEROS_AVD_WORKSPACE'] = str(root)
         verify_staged(target, manifest)
-        subprocess.run([sys.executable, '-B', str(target / ENTRYPOINT), '--request', str(request),
+        # A release runtime without Linux host support installs through this
+        # installer's identical firmware logic (see host_platform.select_runtime).
+        runtime = host_platform.select_runtime(target / 'runtime', REPO_ROOT)
+        entrypoint = runtime / Path(ENTRYPOINT).relative_to('runtime')
+        subprocess.run([sys.executable, '-B', str(entrypoint), '--request', str(request),
                         '--report', str(report)], cwd=temporary, env=env, check=True)
         if report.is_symlink() or not report.is_file():
             raise RuntimeError('Verified runtime did not return an installation report.')
@@ -1456,14 +1522,34 @@ def install_transaction(root, manifest_path, name, port, sdk, options, camera=Fa
                 restore(root, folder)
                 raise
         switch(root, target, manifest, name, port, sdk, options, folder, camera)
-    print(tr('安装完成：', 'Installed: ') + str(root / 'Start.command'), flush=True)
+    launcher = 'Start.sh' if host_check() == host_platform.LINUX else 'Start.command'
+    print(tr('安装完成：', 'Installed: ') + str(root / launcher), flush=True)
     return folder
+
+
+def host_runtime(runtime, recorded=None):
+    """Pick the runtime tree for this host, preferring the installer recorded at install time.
+
+    The recorded installer passed the same byte-for-byte firmware check when the
+    instance was installed; this installer is the fallback when it moved.
+    """
+    candidates = [Path(recorded)] if recorded and Path(recorded).is_dir() else []
+    candidates.append(REPO_ROOT)
+    error = None
+    for installer in candidates:
+        try:
+            return host_platform.select_runtime(runtime, installer)
+        except RuntimeError as failure:
+            error = failure
+    raise error
 
 
 def start(instance, headless=False, skip_oobe=False):
     root = instance['root']
     state = root / 'local/manager.json'
-    runtime = root / json.loads(state.read_text())['runtime'] if state.is_file() else REPO_ROOT
+    saved = json.loads(state.read_text()) if state.is_file() else {}
+    runtime = root / saved['runtime'] if saved else REPO_ROOT
+    runtime = host_runtime(runtime, saved.get('host_runtime'))
     env = dict(os.environ, HYPEROS_AVD_WORKSPACE=str(root))
     for key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP'):
         env.pop(key, None)

@@ -7,7 +7,7 @@ import zipfile
 
 from common import REPO_ROOT, sha256
 from manage import VERSION
-from package_release import runtime_files
+from package_release import require_case_unique, runtime_files
 
 
 def package(directory, version=VERSION):
@@ -21,15 +21,20 @@ def package(directory, version=VERSION):
     for path in build_host_color(REPO_ROOT):
         paths['tools/' + path.name] = path
     paths['docs/installing.md'] = REPO_ROOT / 'docs/installing.md'
+    # Linked from installing.md and from the Linux SDK error message.
+    paths['docs/linux-arm64.md'] = REPO_ROOT / 'docs/linux-arm64.md'
+    require_case_unique(paths)
     files = {name: {'size': p.stat().st_size, 'sha256': sha256(p)} for name, p in paths.items()}
     archive = directory / f'HyperOS-AVD-Installer-v{version}-macos-arm64.zip'
     metadata = {'project': 'HyperOS-AVD', 'type': 'installer', 'schema': 1,
                 'version': version, 'tag': 'installer-v' + version, 'platform': 'macos-arm64',
+                # The archive name and 'platform' stay macOS for older bootstraps.
+                'platforms': ['macos-arm64', 'linux-arm64'],
                 'prerelease': False, 'files': files, 'bootstrap': {'name': 'install.sh', **files['install.sh']}}
     with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED) as zip:
         for relative, path in paths.items():
             entry = zipfile.ZipInfo('HyperOS-AVD/' + relative)
-            entry.external_attr = (0o100755 if relative.endswith('.command') else 0o100644) << 16
+            entry.external_attr = (0o100755 if relative.endswith(('.command', '.sh')) else 0o100644) << 16
             entry.compress_type = zipfile.ZIP_DEFLATED
             zip.writestr(entry, path.read_bytes())
             if sha256(path) != files[relative]['sha256']:

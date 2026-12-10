@@ -247,7 +247,19 @@ def latest(api=API):
     return max(candidates, key=lambda r: tuple(map(int, r['tag_name'][11:].split('.'))))
 
 
-def metadata(release):
+def host_platform(system=None, machine=None):
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    if machine in ('arm64', 'aarch64'):
+        if system == 'Darwin':
+            return 'macos-arm64'
+        if system == 'Linux':
+            return 'linux-arm64'
+    raise RuntimeError('Apple Silicon macOS or Linux arm64 is required / '
+                       '需要 Apple Silicon Mac 或 Linux arm64 主机。')
+
+
+def metadata(release, host='macos-arm64'):
     assets = {a['name']: a for a in release.get('assets', [])}
     tag = release['tag_name']
     name = f'HyperOS-AVD-Installer-v{tag[11:]}-macos-arm64.zip'
@@ -270,6 +282,13 @@ def metadata(release):
     files = data.get('files', {})
     if not isinstance(files, dict) or not {'Install.command', 'scripts/manage.py'} <= files.keys():
         raise RuntimeError('Incomplete installer file list.')
+    if host != 'macos-arm64':
+        platforms = data.get('platforms')
+        # The archive keeps its historical macOS name; Linux support is declared here.
+        if not isinstance(platforms, list) or host not in platforms or 'Install-Linux.sh' not in files:
+            raise RuntimeError('The latest stable installer does not support ' + host + ' yet. '
+                               'Clone the repository and run ./Install-Linux.sh instead / '
+                               '当前正式安装器尚不支持 ' + host + '，请克隆仓库后运行 ./Install-Linux.sh。')
     for path, item in files.items():
         if not isinstance(path, str) or not isinstance(item, dict):
             raise RuntimeError('Invalid installer source metadata.')
@@ -370,8 +389,7 @@ def panel(rows):
 
 
 def main():
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise RuntimeError('Apple Silicon macOS is required / 需要 Apple Silicon Mac。')
+    host = host_platform()
     # curl | bash and Python's source heredoc both consume stdin; reopen the TTY
     # for prompts, then inherit it when exec starts the downloaded installer.
     with open('/dev/tty', 'r') as terminal:
@@ -388,7 +406,7 @@ def main():
             raise RuntimeError('Choose a directory for HyperOS-AVD.')
         print('正在获取正式安装器...' if zh else 'Fetching the stable installer...', flush=True)
         release = latest()
-        info, url = metadata(release)
+        info, url = metadata(release, host)
         folder = base / 'installer'
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / '.bootstrap.lock').open('a') as lock:
@@ -398,7 +416,9 @@ def main():
             installed = extract(cached, folder / info['tag'], info)
         print(info['tag'] + ' -> ' + str(installed), flush=True)
         environment = dict(os.environ, HYPEROS_AVD_HOME=str(base))
-        os.execve('/bin/zsh', ['zsh', str(installed / 'Install.command'), '--language', language], environment)
+        if host == 'macos-arm64':
+            os.execve('/bin/zsh', ['zsh', str(installed / 'Install.command'), '--language', language], environment)
+        os.execve('/bin/sh', ['sh', str(installed / 'Install-Linux.sh'), '--language', language], environment)
 
 
 if __name__ == '__main__':

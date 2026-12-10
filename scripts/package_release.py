@@ -584,9 +584,21 @@ def default_release_version(variant, metadata):
     return {'os3': 'v0.1.0', 'os4-pad': 'pad-v0.1.2-a17-hyperos4-yingtian-r3.2'}[variant]
 
 
+def require_case_unique(names):
+    """Default APFS is case-insensitive; two names that fold together overwrite each other."""
+    seen = {}
+    for name in names:
+        folded = name.casefold()
+        if folded in seen:
+            raise RuntimeError('Package paths differ only by case: ' + seen[folded] + ', ' + name)
+        seen[folded] = name
+    return names
+
+
 def runtime_files():
     """Explicit portable sources and reviewed offline assets, excluding user state."""
-    paths = {'Install.command': REPO_ROOT / 'Install.command', 'install.sh': REPO_ROOT / 'install.sh'}
+    paths = {'Install.command': REPO_ROOT / 'Install.command', 'Install-Linux.sh': REPO_ROOT / 'Install-Linux.sh',
+             'install.sh': REPO_ROOT / 'install.sh'}
     for directory, patterns in {'scripts': ('*.py',), 'config': ('*.ini', '*.xml', '*.json', '*.sh', '*.rc'),
                                 'native': ('*.S', '*.c', '*.cpp', '*.m')}.items():
         for pattern in patterns:
@@ -614,6 +626,7 @@ def runtime_files():
                 if not path.is_file() or path.is_symlink():
                     raise RuntimeError('Invalid portable compatibility source: ' + path.name)
                 paths[path.relative_to(REPO_ROOT).as_posix()] = path
+    require_case_unique(paths)
     return paths
 
 

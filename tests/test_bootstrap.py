@@ -63,6 +63,30 @@ class BootstrapTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'match'):
                         bootstrap.metadata(release)
 
+    def test_bootstrap_accepts_arm64_macos_and_linux_hosts_only(self):
+        self.assertEqual(bootstrap.host_platform('Darwin', 'arm64'), 'macos-arm64')
+        self.assertEqual(bootstrap.host_platform('Linux', 'aarch64'), 'linux-arm64')
+        for system, machine in (('Linux', 'x86_64'), ('Darwin', 'x86_64'), ('Windows', 'ARM64')):
+            with self.subTest(system=system, machine=machine), self.assertRaisesRegex(RuntimeError, 'Linux arm64'):
+                bootstrap.host_platform(system, machine)
+
+    def test_linux_requires_an_installer_that_declares_linux_support(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, info, release = self.fixture(Path(d))
+            # Existing macOS-only installers stay valid on macOS but are refused on Linux.
+            with patch.object(bootstrap, 'remote_json', return_value=info):
+                self.assertEqual(bootstrap.metadata(release, 'macos-arm64')[0], info)
+                with self.assertRaisesRegex(RuntimeError, 'Install-Linux.sh'):
+                    bootstrap.metadata(release, 'linux-arm64')
+            linux = {**info, 'platforms': ['macos-arm64', 'linux-arm64'],
+                     'files': {**info['files'], 'Install-Linux.sh': {'size': 1, 'sha256': '0' * 64}}}
+            with patch.object(bootstrap, 'remote_json', return_value=linux):
+                self.assertEqual(bootstrap.metadata(release, 'linux-arm64')[0], linux)
+            without_launcher = {**linux, 'files': info['files']}
+            with patch.object(bootstrap, 'remote_json', return_value=without_launcher), \
+                    self.assertRaisesRegex(RuntimeError, 'does not support linux-arm64'):
+                bootstrap.metadata(release, 'linux-arm64')
+
     def test_download_and_extract_under_custom_directory_with_spaces(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
