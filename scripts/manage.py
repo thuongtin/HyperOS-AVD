@@ -544,6 +544,13 @@ def storage_boot_metadata(root, folder):
     return metadata
 
 
+def single_instance():
+    """Helper boots follow the same one-AVD rule as normal Linux launches."""
+    if host_check() == host_platform.LINUX:
+        from host_launch_linux import check_single_instance
+        check_single_instance()
+
+
 def prepare_storage(root, name, port, sdk, gib, folder):
     """Guest-scoped storage repair, with the host's guest command timeout scale."""
     with host_platform.guest_timeout_scale(host_platform.acceleration(host_check())[0]):
@@ -589,6 +596,7 @@ def _prepare_storage(root, name, port, sdk, gib, folder):
     software = host_platform.software_emulation(host_platform.acceleration(host_check())[0])
     next_guard = 0.0
     try:
+        single_instance()
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                        start_new_session=True)
@@ -1071,6 +1079,7 @@ def _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile
     process = None
     validated_guest = False
     try:
+        single_instance()
         with log.open('wb') as output:
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + host_platform.boot_timeout(host_platform.acceleration(host_check())[0])

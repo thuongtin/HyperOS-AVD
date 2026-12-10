@@ -170,6 +170,7 @@ class ManageGuestStorageTests(unittest.TestCase):
         self.mocks['host'].return_value = 'linux-arm64'
         with patch('host_platform.kvm_usable', return_value=False), \
                 patch('host_platform.emulator_supports', return_value=False), \
+                patch('host_launch_linux.check_single_instance'), \
                 patch('launch.guard_slow_boot', side_effect=lambda config, **_: self.events.append('guard')) as guard:
             self.prepare()
         guard.assert_called_once()
@@ -180,6 +181,17 @@ class ManageGuestStorageTests(unittest.TestCase):
         command = self.mocks['popen'].call_args.args[0]
         self.assertEqual(command[command.index('-accel') + 1], 'off')
         self.assertEqual(command[-5:], ['-qemu', '-cpu', 'max', '-machine', 'gic-version=3'])
+
+    def test_linux_helper_boot_respects_the_one_avd_rule(self):
+        self.mocks['host'].return_value = 'linux-arm64'
+        with patch('host_platform.kvm_usable', return_value=True), \
+                patch('host_platform.emulator_supports', return_value=False), \
+                patch('host_launch_linux.check_single_instance',
+                      side_effect=RuntimeError('Another Emulator is already running: Phone (PID 9)')):
+            with self.assertRaisesRegex(RuntimeError, 'Another Emulator'):
+                self.prepare()
+        self.mocks['popen'].assert_not_called()
+        self.assert_no_publish()
 
     def test_unknown_firmware_variant_refuses_before_spawn(self):
         self.manifest['variant'] = 'foreign-firmware'

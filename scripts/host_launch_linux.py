@@ -79,9 +79,23 @@ def read_record(path):
 
 # AGENTS.md: hosts below 24 GiB of physical memory run one AVD at a time.
 CONCURRENT_MEMORY_LIMIT = 24 * 1024**3
+MEMORY_BLOCKS = Path('/sys/devices/system/memory')
 
 
-def physical_memory(proc=Path('/proc')):
+def physical_memory(proc=Path('/proc'), blocks=MEMORY_BLOCKS):
+    """Installed RAM in bytes: online memory blocks, else MemTotal, else None.
+
+    MemTotal excludes firmware and kernel reservations, so a 24 GiB host reports
+    less; the online memory blocks add up to the configured capacity.
+    """
+    try:
+        size = int((Path(blocks) / 'block_size_bytes').read_text().strip(), 16)
+        online = sum(1 for state in Path(blocks).glob('memory*/online')
+                     if state.read_text().strip() == '1')
+        if size > 0 and online:
+            return size * online
+    except (OSError, ValueError):
+        pass
     try:
         for line in (Path(proc) / 'meminfo').read_text().splitlines():
             if line.startswith('MemTotal:'):
@@ -92,7 +106,7 @@ def physical_memory(proc=Path('/proc')):
 
 
 def running_emulators(proc=Path('/proc')):
-    """(pid, AVD name) of Emulator processes visible on this host."""
+    """(pid, AVD name or '?') of Android Emulator processes visible on this host."""
     found = []
     try:
         entries = list(Path(proc).iterdir())
@@ -105,22 +119,28 @@ def running_emulators(proc=Path('/proc')):
         if not command:
             continue
         program = Path(command[0]).name
-        if not (program == 'emulator' or program.startswith('qemu-system-')) or '-avd' not in command:
+        if program != 'emulator' and not program.startswith('qemu-system-'):
             continue
-        index = command.index('-avd')
-        found.append((int(entry.name), command[index + 1] if index + 1 < len(command) else '?'))
+        name = None
+        if '-avd' in command and command.index('-avd') + 1 < len(command):
+            name = command[command.index('-avd') + 1]
+        name = name or next((value[1:] for value in command[1:] if value.startswith('@') and len(value) > 1), None)
+        if program.startswith('qemu-system-') and name is None and '-android-hw' not in command:
+            continue  # Plain QEMU, not an Android Emulator child.
+        found.append((int(entry.name), name or '?'))
     return sorted(found)
 
 
-def check_single_instance(name, proc=Path('/proc')):
+def check_single_instance(proc=Path('/proc'), blocks=MEMORY_BLOCKS):
     """Refuse a second concurrent AVD on hosts below the memory limit; stop nothing.
 
-    This AVD itself is covered by its session record and port checks.
+    It runs before the new Emulator exists, so any running Emulator counts,
+    whatever its name or registry.
     """
-    memory = physical_memory(proc)
+    memory = physical_memory(proc, blocks)
     if memory is not None and memory >= CONCURRENT_MEMORY_LIMIT:
         return
-    others = [(pid, other) for pid, other in running_emulators(proc) if other != name]
+    others = running_emulators(proc)
     if others:
         listed = ', '.join(f'{name} (PID {pid})' for pid, name in others)
         raise RuntimeError('Another Emulator is already running: ' + listed + '. Hosts with less than '
@@ -143,7 +163,7 @@ def archive_log(log):
 
 
 def start(directory, root, name, port, avd, executable, command, environment, log,
-          proc=Path('/proc'), popen=None, clock=None, sleep=None):
+          proc=Path('/proc'), popen=None, clock=None, sleep=None, blocks=MEMORY_BLOCKS):
     popen = popen or subprocess.Popen
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -158,7 +178,7 @@ def start(directory, root, name, port, avd, executable, command, environment, lo
         if record_active(previous, proc):
             raise RuntimeError(f"This Emulator is already running (PID {previous['pid']}); "
                                'no process was stopped.')
-    check_single_instance(name, proc)
+    check_single_instance(proc, blocks)
     archive_log(log)
     descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'ab') as output:
