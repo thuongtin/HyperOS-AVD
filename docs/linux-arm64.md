@@ -57,7 +57,7 @@ python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --he
 
 - Linux 默认使用 `swiftshader_indirect`，由 CPU 完成 OpenGL ES 与 Vulkan 渲染，适用于没有 GPU 的服务器和虚拟机。
 - 主机有可用的 GPU 驱动时，可以改用 `host` 模式：`HYPEROS_AVD_GPU=host ./Start.sh`，或直接运行 `launch.py --gpu host`。
-- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会改用模拟 CPU（`-cpu max`）与 GICv3，把开机等待时间延长到 4 小时，并把单条 adb 命令的超时放大 30 倍。可通过 `HYPEROS_AVD_BOOT_TIMEOUT`（秒）和 `HYPEROS_AVD_TIMEOUT_SCALE`（1–100）调整。
+- 有 KVM 时使用硬件虚拟化，速度明显快于软件模拟。没有 KVM 时，启动脚本会改用模拟 CPU（`-cpu max`）与 GICv3，把开机等待时间延长到 4 小时，并把单条 adb 命令的超时放大 100 倍（首次开机后的一段时间内，客户机仍忙于开机向导和后台任务，单次安装应用就可能需要半小时以上）。可通过 `HYPEROS_AVD_BOOT_TIMEOUT`（秒）和 `HYPEROS_AVD_TIMEOUT_SCALE`（1–100）调整。
 - 手机 OS4 默认使用 Vulkan 渲染界面，Emulator 需要在宿主机上提供 Vulkan。部分社区构建没有附带 SwiftShader 的 Vulkan 库，日志中会出现 `Failed to initialize global Vulkan emulation`，此时系统界面全部由客户机 CPU 绘制，开机会慢很多。可以安装 Mesa 的 CPU Vulkan 驱动（lavapipe），再让 SDK 使用系统的 Vulkan loader：
   ```sh
   sudo apt install mesa-vulkan-drivers

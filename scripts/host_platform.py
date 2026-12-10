@@ -24,7 +24,10 @@ KVM_DEVICE = '/dev/kvm'
 BOOT_TIMEOUT = 300
 TCG_QEMU_OPTIONS = ('-qemu', '-cpu', 'max', '-machine', 'gic-version=3')
 TCG_BOOT_TIMEOUT = 4 * 3600
-TCG_TIMEOUT_SCALE = 30
+# Right after a TCG first boot the guest stays saturated for hours (setup wizard
+# rendering, post-boot work); installing the KernelSU manager APK alone took
+# 30-50 minutes on a 4-core host. Guest commands get the largest allowed scale.
+TCG_TIMEOUT_SCALE = 100
 # HyperOS BootMonitor runs inside the hypsys_system service and reboots a guest
 # whose boot is still running after about 20 minutes, which software emulation
 # cannot meet. Its own switches live under /cache, which SELinux keeps it from
