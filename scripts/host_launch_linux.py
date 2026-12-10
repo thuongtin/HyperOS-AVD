@@ -79,23 +79,16 @@ def read_record(path):
 
 # AGENTS.md: hosts below 24 GiB of physical memory run one AVD at a time.
 CONCURRENT_MEMORY_LIMIT = 24 * 1024**3
-MEMORY_BLOCKS = Path('/sys/devices/system/memory')
 
 
-def physical_memory(proc=Path('/proc'), blocks=MEMORY_BLOCKS):
-    """Installed RAM in bytes: online memory blocks, else MemTotal, else None.
+def physical_memory(proc=Path('/proc')):
+    """Kernel-visible RAM (MemTotal) in bytes, or None.
 
-    MemTotal excludes firmware and kernel reservations, so a 24 GiB host reports
-    less; the online memory blocks add up to the configured capacity.
+    MemTotal excludes firmware and kernel reservations, so a host configured
+    with exactly 24 GiB usually reports slightly less and is treated as below
+    the limit. Without root there is no reliable source for the configured
+    capacity, and the conservative reading only ever refuses a second AVD.
     """
-    try:
-        size = int((Path(blocks) / 'block_size_bytes').read_text().strip(), 16)
-        online = sum(1 for state in Path(blocks).glob('memory*/online')
-                     if state.read_text().strip() == '1')
-        if size > 0 and online:
-            return size * online
-    except (OSError, ValueError):
-        pass
     try:
         for line in (Path(proc) / 'meminfo').read_text().splitlines():
             if line.startswith('MemTotal:'):
@@ -131,13 +124,13 @@ def running_emulators(proc=Path('/proc')):
     return sorted(found)
 
 
-def check_single_instance(proc=Path('/proc'), blocks=MEMORY_BLOCKS):
+def check_single_instance(proc=Path('/proc')):
     """Refuse a second concurrent AVD on hosts below the memory limit; stop nothing.
 
     It runs before the new Emulator exists, so any running Emulator counts,
     whatever its name or registry.
     """
-    memory = physical_memory(proc, blocks)
+    memory = physical_memory(proc)
     if memory is not None and memory >= CONCURRENT_MEMORY_LIMIT:
         return
     others = running_emulators(proc)
@@ -163,7 +156,7 @@ def archive_log(log):
 
 
 def start(directory, root, name, port, avd, executable, command, environment, log,
-          proc=Path('/proc'), popen=None, clock=None, sleep=None, blocks=MEMORY_BLOCKS):
+          proc=Path('/proc'), popen=None, clock=None, sleep=None):
     popen = popen or subprocess.Popen
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -178,7 +171,7 @@ def start(directory, root, name, port, avd, executable, command, environment, lo
         if record_active(previous, proc):
             raise RuntimeError(f"This Emulator is already running (PID {previous['pid']}); "
                                'no process was stopped.')
-    check_single_instance(proc, blocks)
+    check_single_instance(proc)
     archive_log(log)
     descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'ab') as output:

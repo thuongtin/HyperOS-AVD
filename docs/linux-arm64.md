@@ -51,7 +51,7 @@ python3 scripts/manage.py install --variant os4-official \
 python3 scripts/manage.py start --root "$HOME/HyperOS-AVD/instances/My_OS4" --headless
 ```
 
-模拟器以独立会话在后台运行，关闭终端不会结束它。日志位于实例目录的 `logs/emulator-current.log`。需要关机时可在系统内关机，或执行 `adb -s emulator-<端口> emu kill`。
+模拟器以独立会话在后台运行，关闭终端不会结束它。内存低于 24 GiB（按内核报告的 `MemTotal` 计算，略低于标称容量）的主机一次只运行一个 AVD，已有模拟器在运行时启动脚本会提示先关闭，不会强行结束任何进程。日志位于实例目录的 `logs/emulator-current.log`。需要关机时可在系统内关机，或执行 `adb -s emulator-<端口> emu kill`。
 
 ## 显卡与性能
 

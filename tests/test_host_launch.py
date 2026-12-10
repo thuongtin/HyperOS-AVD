@@ -1385,13 +1385,11 @@ class LinuxSessionLaunchTests(unittest.TestCase):
             return FakeSessionProcess(pid, exit_code)
         return run
 
-    def start(self, pid=7001, exit_code=None, gib=16):
-        # A small host by default, so the one-AVD rule is always in force.
+    def start(self, pid=7001, exit_code=None):
         return host_launch_linux.start(self.state, self.workspace, 'Linux_Device', 5590, self.avd,
                                        self.executable, self.command, {'PATH': '/usr/bin'}, self.log,
                                        proc=self.proc, popen=self.popen(pid, exit_code),
-                                       clock=lambda: next(self.clock), sleep=lambda _: None,
-                                       blocks=self.memory_blocks(gib))
+                                       clock=lambda: next(self.clock), sleep=lambda _: None)
 
     def test_detached_session_records_owned_process_and_private_log(self):
         result = self.start()
@@ -1423,32 +1421,26 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         record = json.loads(next(self.state.glob('*.session.json')).read_text())
         self.assertEqual(record['pid'], 7003)
 
-    def memory_blocks(self, gib):
-        blocks = self.root / 'memory-blocks'
-        shutil.rmtree(blocks, ignore_errors=True)
-        blocks.mkdir()
-        (blocks / 'block_size_bytes').write_text('8000000\n')  # 128 MiB, hex like sysfs
-        for index in range(gib * 8):
-            (blocks / f'memory{index}').mkdir()
-            (blocks / f'memory{index}' / 'online').write_text('1\n')
-        return blocks
+    def memory(self, kib):
+        (self.proc / 'meminfo').write_text(f'MemTotal:       {kib} kB\n')
 
-    def test_second_avd_is_refused_below_24_gib_and_allowed_at_24(self):
+    def test_second_avd_is_refused_below_24_gib_of_kernel_memory(self):
         self.fake_proc(8100, 1, ['/sdk/emulator/qemu/linux-aarch64/qemu-system-aarch64-headless',
                                  '-avd', 'Other_Device', '-port', '5600'])
         self.fake_proc(8101, 1, ['/usr/bin/python3', 'unrelated.py', '-avd', 'x'])
-        # MemTotal of a 24 GiB host is below 24 GiB; the online memory blocks are not.
-        (self.proc / 'meminfo').write_text('MemTotal:       24547972 kB\n')
-        with self.assertRaisesRegex(RuntimeError, r'Other_Device \(PID 8100\).*No process was stopped'):
-            host_launch_linux.check_single_instance(self.proc, self.memory_blocks(16))
+        # A 24 GiB VM reports MemTotal just under 24 GiB: conservatively still limited.
+        for kib in (16 * 1024**2, 24547972):
+            self.memory(kib)
+            with self.subTest(kib=kib), self.assertRaisesRegex(
+                    RuntimeError, r'Other_Device \(PID 8100\).*No process was stopped'):
+                self.start(pid=7005)
+        (self.proc / 'meminfo').unlink()
         with self.assertRaisesRegex(RuntimeError, 'Other_Device'):
-            host_launch_linux.check_single_instance(self.proc, self.root / 'no-sysfs')
-        host_launch_linux.check_single_instance(self.proc, self.memory_blocks(24))
-        with self.assertRaisesRegex(RuntimeError, 'Other_Device'):
-            self.start(pid=7005)
+            self.start(pid=7005)  # unknown memory is treated as small
         self.assertEqual(self.popen_calls, [])
         self.assertFalse(self.log.exists())
-        self.assertEqual(self.start(pid=7006, gib=24).pid, 7006)
+        self.memory(24 * 1024**2)
+        self.assertEqual(self.start(pid=7006).pid, 7006)
 
     def test_every_android_emulator_counts_whatever_its_name_or_syntax(self):
         self.fake_proc(8200, 1, ['/opt/sdk/emulator/emulator', '@Pixel'])
@@ -1458,8 +1450,9 @@ class LinuxSessionLaunchTests(unittest.TestCase):
         self.fake_proc(8203, 1, ['/usr/bin/qemu-system-aarch64', '-M', 'virt'])  # plain QEMU
         self.assertEqual(host_launch_linux.running_emulators(self.proc),
                          [(8200, 'Pixel'), (8201, 'Linux_Device'), (8202, '?')])
+        self.memory(16 * 1024**2)
         with self.assertRaisesRegex(RuntimeError, r'Pixel \(PID 8200\).*Linux_Device \(PID 8201\)'):
-            host_launch_linux.check_single_instance(self.proc, self.memory_blocks(16))
+            host_launch_linux.check_single_instance(self.proc)
 
     def test_startup_exit_reports_the_log(self):
         with self.assertRaisesRegex(RuntimeError, 'exited during startup'):
