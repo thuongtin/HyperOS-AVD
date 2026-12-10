@@ -1229,6 +1229,16 @@ class HostPlatformTests(unittest.TestCase):
             common.adb(config, 'shell', 'id')
         self.assertEqual(run.call_args_list[0].kwargs['timeout'], 150)
         self.assertNotIn('timeout', run.call_args_list[1].kwargs)
+        # A boot wait deadline bounds each scaled poll and stops new polls after it.
+        with patch.dict(os.environ, {'HYPEROS_AVD_TIMEOUT_SCALE': '100'}), \
+                patch.object(common.subprocess, 'run') as run, \
+                patch.object(common.time, 'monotonic', return_value=1000.0):
+            common.adb(config, 'shell', 'getprop sys.boot_completed', timeout=15, deadline=1040.0)
+            self.assertEqual(run.call_args.kwargs['timeout'], 40.0)
+            self.assertNotIn('deadline', run.call_args.kwargs)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                common.adb(config, 'get-state', timeout=10, deadline=999.0)
+        self.assertEqual(run.call_count, 1)
 
     def test_helper_boots_borrow_the_guest_timeout_scale_without_overriding_the_user(self):
         environment = {}

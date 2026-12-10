@@ -597,22 +597,23 @@ def _prepare_storage(root, name, port, sdk, gib, folder):
             if process.poll() is not None:
                 raise RuntimeError('Storage repair emulator exited; inspect ' + str(log))
             try:
-                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10)
+                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10,
+                                   deadline=deadline)
                 if 'unauthorized' in state.stderr:
                     raise RuntimeError('Authorize this AVD computer connection before retrying storage repair.')
                 if state.returncode == 0 and state.stdout.strip() == 'device':
                     identity = common.adb(config, 'emu', 'avd', 'name', capture_output=True,
-                                          text=True, check=True, timeout=15)
+                                          text=True, check=True, timeout=15, deadline=deadline)
                     if identity.stdout.splitlines()[:1] != [name]:
                         raise RuntimeError('Storage repair connected to a different AVD.')
                     validated_guest = True
                     if software and time.monotonic() >= next_guard:
                         # Same slow-boot protection as a normal TCG launch.
                         from launch import GUARD_INTERVAL, guard_slow_boot
-                        guard_slow_boot(config)
+                        guard_slow_boot(config, deadline=deadline)
                         next_guard = time.monotonic() + GUARD_INTERVAL
                     boot = common.adb(config, 'shell', 'getprop sys.boot_completed',
-                                      capture_output=True, text=True, timeout=15)
+                                      capture_output=True, text=True, timeout=15, deadline=deadline)
                     if boot.returncode == 0 and boot.stdout.strip() == '1':
                         break
             except subprocess.TimeoutExpired:
@@ -1077,7 +1078,8 @@ def _stage_module_upgrade_guest(root, old, new, name, port, sdk, folder, profile
             if process.poll() is not None:
                 raise RuntimeError('Previous firmware staging emulator exited; inspect ' + str(log))
             try:
-                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10)
+                state = common.adb(config, 'get-state', capture_output=True, text=True, timeout=10,
+                                   deadline=deadline)
             except subprocess.TimeoutExpired:
                 continue
             if 'unauthorized' in state.stderr:

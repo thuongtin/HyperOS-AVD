@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import time
 import urllib.request
 import host_platform
 from https_transport import secure_urlretrieve
@@ -123,10 +124,16 @@ def runtime():
     return {'sdk': str(sdk_path()), 'name': DEFAULT_NAME, 'port': DEFAULT_PORT}
 
 
-def adb(config, *arguments, **kwargs):
+def adb(config, *arguments, deadline=None, **kwargs):
     # There is deliberately no global server reset or implicit device selection.
     if kwargs.get('timeout') is not None:
         # Software CPU emulation answers each guest command far more slowly.
         kwargs['timeout'] = kwargs['timeout'] * host_platform.timeout_scale()
+        if deadline is not None:
+            # A boot wait's own deadline still bounds each scaled poll.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(['adb', *arguments], 0)
+            kwargs['timeout'] = min(kwargs['timeout'], remaining)
     return subprocess.run([str(Path(config['sdk']) / 'platform-tools/adb'),
                            '-s', f"emulator-{config['port']}", *arguments], **kwargs)

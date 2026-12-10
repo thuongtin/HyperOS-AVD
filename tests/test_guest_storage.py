@@ -170,10 +170,12 @@ class ManageGuestStorageTests(unittest.TestCase):
         self.mocks['host'].return_value = 'linux-arm64'
         with patch('host_platform.kvm_usable', return_value=False), \
                 patch('host_platform.emulator_supports', return_value=False), \
-                patch('launch.guard_slow_boot', side_effect=lambda config: self.events.append('guard')) as guard:
+                patch('launch.guard_slow_boot', side_effect=lambda config, **_: self.events.append('guard')) as guard:
             self.prepare()
         guard.assert_called_once()
         self.assertEqual(guard.call_args.args[0]['port'], self.port)
+        # The guard's own guest commands stay inside the helper boot's deadline.
+        self.assertIsInstance(guard.call_args.kwargs['deadline'], float)
         self.assertLess(self.events.index('guard'), self.events.index('verify-and-grow'))
         command = self.mocks['popen'].call_args.args[0]
         self.assertEqual(command[command.index('-accel') + 1], 'off')

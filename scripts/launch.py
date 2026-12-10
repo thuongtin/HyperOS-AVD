@@ -147,7 +147,7 @@ def optional_patch(outcomes, feature, install, *arguments, **options):
     return result
 
 
-def guard_slow_boot(config):
+def guard_slow_boot(config, deadline=None):
     """Under software emulation only: let a slow boot finish instead of restarting.
 
     With root available and boot still running, pause HyperOS BootMonitor and
@@ -160,7 +160,7 @@ def guard_slow_boot(config):
     try:
         query = '; '.join([f'getprop init.svc.{service}', 'getprop sys.boot_completed',
                            *(f'getprop {name}' for name, _ in properties)])
-        state = adb(config, 'shell', query, capture_output=True, text=True, timeout=15)
+        state = adb(config, 'shell', query, capture_output=True, text=True, timeout=15, deadline=deadline)
         lines = state.stdout.splitlines() if state.returncode == 0 else []
         if len(lines) < 2 + len(properties) or lines[1].strip() == '1':
             return False
@@ -172,7 +172,7 @@ def guard_slow_boot(config):
         if not commands:
             return False
         result = adb(config, 'shell', 'su -W -c ' + shlex.quote('; '.join(commands)),
-                     capture_output=True, text=True, timeout=30)
+                     capture_output=True, text=True, timeout=30, deadline=deadline)
     except subprocess.TimeoutExpired:
         return False
     if result.returncode:
@@ -197,7 +197,7 @@ def wait_for_adb(config, deadline, wait):
     while time.monotonic() < deadline:
         try:
             result = adb(config, 'shell', 'id', capture_output=True,
-                         text=True, timeout=10)
+                         text=True, timeout=10, deadline=deadline)
             if result.returncode == 0 and 'uid=' in result.stdout:
                 return
         except subprocess.TimeoutExpired:
@@ -265,7 +265,7 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
     while time.monotonic() < deadline:
         try:
             completed = adb(config, 'shell', 'getprop sys.boot_completed', capture_output=True,
-                            text=True, timeout=15)
+                            text=True, timeout=15, deadline=deadline)
             if completed.returncode == 0 and completed.stdout.strip() == '1':
                 break
         except subprocess.TimeoutExpired:
@@ -273,7 +273,7 @@ def initialize(config, bypass_oobe=False, rotate_window=True, wait=300, software
         if software_emulation and time.monotonic() >= next_guard:
             # A restarted guest starts the service again; pause it on every
             # boot, without adding a root shell to every slow poll.
-            held = guard_slow_boot(config) or held
+            held = guard_slow_boot(config, deadline=deadline) or held
             next_guard = time.monotonic() + GUARD_INTERVAL
         time.sleep(3)
     else:
